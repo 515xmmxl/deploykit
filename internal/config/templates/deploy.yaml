@@ -1,0 +1,35 @@
+# deploykit 部署配置，放在业务项目根目录（与 pom.xml 同级）
+name: xlma-auth
+
+build:
+  # 本地构建命令，在 deploy.yaml 所在目录执行；留空表示跳过构建（需保证产物已存在）
+  command: mvn clean package -DskipTests
+  # 构建产物路径（相对项目根目录，或绝对路径）
+  artifact: target/xlma-auth.jar
+
+remote:
+  # 远端部署目录：jar 上传到这里，启停脚本也放这里
+  dir: /home/xlma/project/xlma-auth
+  # 远端停服命令（在 dir 下执行，可为空）
+  stop: sh stop.sh
+  # 远端启服命令（在 dir 下执行）
+  start: sh start.sh
+  # 部署后的健康检查（可为空）；全部重试失败则本次部署判定失败
+  healthCheck:
+    command: curl -fsS http://127.0.0.1:8010/actuator/health
+    retries: 15
+    interval: 2s
+  # 保留最近多少份备份，供 rollback 使用
+  keepReleases: 3
+
+hosts:
+  - name: test-1
+    ip: 172.16.66.135
+    port: 22
+    user: root
+    # 私钥路径；不填则依次尝试 ~/.ssh/id_ed25519、~/.ssh/id_rsa
+    key: ~/.ssh/id_rsa
+    # 凭据优先级：环境变量密码 > ssh-agent > 私钥
+    # 密码不要写进本文件：用环境变量 DEPLOYKIT_PASSWORD_<主机名大写> 或 DEPLOYKIT_PASSWORD
+    # 带口令的私钥：用环境变量 DEPLOYKIT_KEY_PASSPHRASE_<主机名大写> 或 DEPLOYKIT_KEY_PASSPHRASE
+    tags: [test]
