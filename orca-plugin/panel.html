@@ -30,6 +30,10 @@
         align-items: center;
         gap: 6px;
       }
+      .help-link {
+        margin-left: auto;
+        flex: 0 0 auto;
+      }
       .project-name {
         min-width: 0;
         font-size: 14px;
@@ -131,6 +135,11 @@
       }
       select {
         cursor: pointer;
+      }
+      /* 原生下拉弹层在 Windows 上默认白底，不显式设置 option 颜色会出现浅色字看不清 */
+      select option {
+        background-color: var(--orca-background, #1f2328);
+        color: var(--orca-foreground, #e6edf3);
       }
 
       .row {
@@ -314,6 +323,86 @@
         content: '暂无日志，点击「查看计划」或「部署」开始';
         color: var(--orca-muted-foreground, #777);
       }
+
+      /* 内置使用说明弹层：离线可看精简手册，完整文档用系统浏览器打开 */
+      .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 14px;
+        background: rgba(0, 0, 0, 0.55);
+      }
+      .modal {
+        width: 100%;
+        max-height: calc(100vh - 28px);
+        overflow: auto;
+        padding: 10px 12px 12px;
+        border: 1px solid var(--orca-border, #555);
+        border-radius: 8px;
+        background: var(--orca-background, #1f2328);
+        color: var(--orca-foreground, #e6edf3);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+      .modal .group-title {
+        margin-bottom: 0;
+      }
+      .modal-body {
+        margin-top: 6px;
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      .help-steps {
+        margin: 0 0 10px;
+        padding-left: 18px;
+      }
+      .help-steps li {
+        margin-bottom: 4px;
+      }
+      .modal code {
+        padding: 0 3px;
+        border-radius: 3px;
+        background: rgba(127, 127, 127, 0.16);
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 11px;
+      }
+      .help-subtitle {
+        margin-bottom: 4px;
+        font-weight: 600;
+      }
+      .help-code {
+        margin: 0;
+        padding: 8px 10px;
+        overflow: auto;
+        border: 1px solid var(--orca-border, #555);
+        border-radius: 6px;
+        background: rgba(127, 127, 127, 0.1);
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 11px;
+        line-height: 1.45;
+        white-space: pre;
+      }
+      .help-hint {
+        margin-top: 6px;
+        color: var(--orca-muted-foreground, #999);
+        font-size: 11.5px;
+        word-break: break-all;
+      }
+      .help-url {
+        user-select: all;
+      }
+      .help-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .help-actions button {
+        height: 28px;
+        font-size: 12px;
+      }
     </style>
   </head>
   <body>
@@ -322,6 +411,7 @@
         <span class="project-name" id="project-name">读取工作区…</span>
         <span class="branch" id="project-branch" hidden></span>
         <span class="badge" id="config-badge" hidden></span>
+        <button id="open-help" class="link help-link" type="button">使用说明</button>
       </div>
       <div class="head-sub" id="project-meta"></div>
       <div class="head-hint warn" id="binary-info" hidden></div>
@@ -382,6 +472,49 @@
         </div>
       </div>
       <pre class="log" id="log"></pre>
+    </div>
+
+    <div class="modal-backdrop" id="help-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="log-head">
+          <span class="group-title" id="help-title">使用说明</span>
+          <button id="close-help" class="link" type="button">关闭</button>
+        </div>
+        <div class="modal-body">
+          <ol class="help-steps">
+            <li><strong>准备配置</strong>：项目根目录需要 <code>deploy.yaml</code>。没有就在项目根执行 <code>deploykit init</code>，再补齐主机和启停命令（见下方最小示例）。</li>
+            <li><strong>选择配置</strong>：多模块仓库在顶部「部署配置」下拉里选择，选项显示相对工作区的路径。</li>
+            <li><strong>填写凭据</strong>：SSH 密码可保存通用密码或按主机单独保存；也可以使用环境变量 <code>DEPLOYKIT_PASSWORD_&lt;主机名大写&gt;</code>、ssh-agent 或私钥。</li>
+            <li><strong>先看计划再部署</strong>：先点「查看计划」确认目标主机、上传路径和启停命令，确认后点「部署」；失败时可用「回滚」。</li>
+          </ol>
+          <div class="help-subtitle">最小 deploy.yaml 示例</div>
+          <pre class="help-code">build:
+  command: mvn clean package -DskipTests
+  artifact: target/demo.jar
+
+remote:
+  dir: /opt/app
+  stop: sh stop.sh
+  start: sh start.sh
+  healthCheck:
+    command: curl -fsS http://127.0.0.1:8080/actuator/health
+
+hosts:
+  - name: test-1
+    sshHost: oa-test
+    tags: [test]</pre>
+          <div class="help-hint">
+            必填：<code>build.artifact</code>、<code>remote.dir</code>、<code>remote.start</code>、<code>hosts</code>；密码不要写进 yaml。主机连接参数也可以直接写 <code>ip</code> / <code>port</code> / <code>user</code> / <code>key</code>。
+          </div>
+          <div class="help-hint">
+            完整文档：<span class="help-url">https://github.com/515xmmxl/deploykit/blob/main/docs/usage.md</span>
+          </div>
+          <div class="help-actions">
+            <button id="help-full-doc" type="button">查看完整在线文档</button>
+            <button id="help-dismiss" type="button">知道了</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script>
@@ -559,6 +692,17 @@
         })
       }
 
+      // Windows 下 Orca 工作区路径可能是正斜杠，而配置路径由 path.join 生成反斜杠，比较前统一分隔符
+      function configLabel(fullPath, workspacePath) {
+        var normalizedPath = String(fullPath).replace(/\\/g, '/')
+        var normalizedRoot = String(workspacePath).replace(/\\/g, '/').replace(/\/+$/, '')
+        var prefix = normalizedRoot + '/'
+        if (normalizedPath.indexOf(prefix) === 0) {
+          return normalizedPath.slice(prefix.length)
+        }
+        return String(fullPath)
+      }
+
       // 工作区里可能有多份 deploy.yaml（多模块仓库），全部列出来供选择，避免去设置里改
       function fillConfigs(info) {
         var configSelect = document.getElementById('config')
@@ -575,9 +719,9 @@
         configs.forEach(function (path) {
           var option = document.createElement('option')
           option.value = path
-          option.textContent = path.indexOf(info.workspace.path) === 0
-            ? path.slice(info.workspace.path.length + 1)
-            : path
+          // 只显示相对工作区的路径（如 xlma-auth/deploy.yaml），悬停可看完整路径
+          option.textContent = configLabel(path, info.workspace.path)
+          option.title = path
           configSelect.appendChild(option)
         })
         if (info.configPath) {
@@ -832,6 +976,49 @@
             statusEl.textContent = '清除密码失败：' + errorText(error)
           })
       })
+      // 使用说明弹层：内容随插件包离线可用，完整文档通过系统浏览器打开
+      var HELP_DOC_URL = 'https://github.com/515xmmxl/deploykit/blob/main/docs/usage.md'
+      var helpModal = document.getElementById('help-modal')
+
+      function openHelp() {
+        helpModal.hidden = false
+        document.getElementById('close-help').focus()
+      }
+
+      function closeHelp() {
+        helpModal.hidden = true
+      }
+
+      document.getElementById('open-help').addEventListener('click', openHelp)
+      document.getElementById('close-help').addEventListener('click', closeHelp)
+      document.getElementById('help-dismiss').addEventListener('click', closeHelp)
+      helpModal.addEventListener('click', function (event) {
+        if (event.target === helpModal) {
+          closeHelp()
+        }
+      })
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && !helpModal.hidden) {
+          closeHelp()
+        }
+      })
+      document.getElementById('help-full-doc').addEventListener('click', function () {
+        if (typeof orca !== 'undefined' && orca.shell && typeof orca.shell.openExternal === 'function') {
+          orca.shell
+            .openExternal(HELP_DOC_URL)
+            .then(function (result) {
+              if (result && result.opened === false) {
+                statusEl.textContent = '已取消打开文档，可手动访问：' + HELP_DOC_URL
+              }
+            })
+            .catch(function (error) {
+              statusEl.textContent = '打开文档失败（' + errorText(error) + '），请手动访问：' + HELP_DOC_URL
+            })
+          return
+        }
+        window.open(HELP_DOC_URL, '_blank', 'noopener')
+      })
+
       // 沙箱 iframe 里 window.confirm 可能被禁用，改成「再点一次确认」
       var rollbackButton = document.getElementById('rollback')
       var rollbackArmed = null

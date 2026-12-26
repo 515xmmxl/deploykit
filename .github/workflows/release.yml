@@ -145,7 +145,7 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           cd orca-plugin
-          zip -r "../deploykit-orca-plugin_${version}.zip" .
+          zip -r "../deploykit-orca-plugin_${version}.zip" . -x "main.test.mjs"
           cd ..
 
       - name: 打包 Orca 插件（内置各平台 CLI）
@@ -163,7 +163,7 @@ jobs:
             mkdir -p orca-plugin/bin
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
               go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "orca-plugin/bin/${bin}" .
-            (cd orca-plugin && zip -r "../deploykit-orca-plugin_${version}_${goos}_${goarch}.zip" .)
+            (cd orca-plugin && zip -r "../deploykit-orca-plugin_${version}_${goos}_${goarch}.zip" . -x "main.test.mjs")
             rm -rf orca-plugin/bin
           done
           sha256sum deploykit-orca-plugin_*.zip >> dist/checksums.txt

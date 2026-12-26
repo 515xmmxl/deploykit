@@ -6,6 +6,8 @@ A standalone single-binary CLI in the spirit of Alibaba Cloud Toolkit's *Deploy 
 
 English | [中文](README.md)
 
+For a guide to choosing release assets and using the CLI, MCP server, skill and Orca plugin, see [Download & usage guide](docs/usage.md) (Chinese).
+
 ## Features
 
 - **One command**: `deploykit up test`

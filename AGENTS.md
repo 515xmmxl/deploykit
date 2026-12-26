@@ -30,6 +30,7 @@ LICENSE                        MIT
 .github/workflows/             CI（三平台 build+test）与 Release（GoReleaser）
 .goreleaser.yaml               多平台二进制打包配置
 docs/design.md                 设计方案与待办
+docs/usage.md                  下载与使用指南（CLI / MCP / Skill / Orca 插件）
 ```
 
 ## 构建与验证

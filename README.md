@@ -6,6 +6,8 @@
 
 [English](README.en.md) | 中文
 
+下载文件怎么选、CLI / MCP / Skill / Orca 插件各自怎么安装使用，见 [下载与使用指南](docs/usage.md)。
+
 ## 特性
 
 - **一条命令完成部署**：`deploykit up test`
