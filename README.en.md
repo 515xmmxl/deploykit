@@ -36,6 +36,8 @@ go build -o deploykit .
 ./deploykit help
 ```
 
+**Orca plugin (optional)**: download `deploykit-orca-plugin_<version>.zip` from [Releases](../../releases/latest), unzip it, then Orca → Settings → Plugins → Install from folder and pick the unzipped folder. You can also clone this repo and pick `orca-plugin/` directly.
+
 ## Quick start
 
 In the root of the project you want to deploy:

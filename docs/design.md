@@ -217,7 +217,7 @@ deploykit mcp [--file deploy.yaml] [--workdir 目录]
 
 ### 阶段 3（可选）
 
-- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布）
+- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布；同时把 `orca-plugin/` 打成 `deploykit-orca-plugin_<版本>.zip` 一并上传，下载解压即可从文件夹安装）
 - [x] `go.mod` module 改为 `github.com/515xmmxl/deploykit` 并同步内部 import
 - [ ] 推 GitHub 仓库并打 `v0.1.0` 标签完成首次发布
 - [ ] VS Code / IDEA 插件壳（复用同一 CLI）
