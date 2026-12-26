@@ -42,12 +42,15 @@ type HealthCheck struct {
 }
 
 type Host struct {
-	Name string   `yaml:"name"`
-	IP   string   `yaml:"ip"`
-	Port int      `yaml:"port"`
-	User string   `yaml:"user"`
-	Key  string   `yaml:"key"`
-	Tags []string `yaml:"tags"`
+	Name string `yaml:"name"`
+	// SSHHost 复用 ~/.ssh/config 里的 Host 别名（如 oa-test），
+	// 用它补全 ip/user/port/key，适合多台电脑共享同一份 SSH 配置。
+	SSHHost string   `yaml:"sshHost"`
+	IP      string   `yaml:"ip"`
+	Port    int      `yaml:"port"`
+	User    string   `yaml:"user"`
+	Key     string   `yaml:"key"`
+	Tags    []string `yaml:"tags"`
 }
 
 // Duration 让 yaml 里可以写 "2s" 这样的时长。
@@ -103,6 +106,26 @@ func (c *Config) applyDefaults() {
 	}
 	for i := range c.Hosts {
 		h := &c.Hosts[i]
+		// sshHost 别名先补连接参数，再套默认值：deploy.yaml 里显式写的字段始终优先
+		if h.SSHHost != "" {
+			if alias, ok := resolveSSHAlias(h.SSHHost); ok {
+				if h.IP == "" {
+					h.IP = alias.HostName
+				}
+				if h.User == "" {
+					h.User = alias.User
+				}
+				if h.Port == 0 {
+					h.Port = alias.Port
+				}
+				if h.Key == "" {
+					h.Key = alias.IdentityFile
+				}
+			}
+			if h.IP == "" {
+				h.IP = h.SSHHost
+			}
+		}
 		if h.Port == 0 {
 			h.Port = 22
 		}

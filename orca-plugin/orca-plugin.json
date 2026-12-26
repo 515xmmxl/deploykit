@@ -1,0 +1,83 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "deploykit",
+  "name": "DeployKit",
+  "version": "0.1.0",
+  "description": "在 Orca 侧边栏把当前项目通过 deploykit 部署到远程主机：查看计划、执行部署、查状态、回滚。",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "deploy",
+        "title": "DeployKit",
+        "icon": "rocket",
+        "entry": "panel.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "deploykit.deploy",
+        "title": "DeployKit: 部署当前项目",
+        "when": "workspace"
+      },
+      {
+        "id": "deploykit.status",
+        "title": "DeployKit: 查看部署状态",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "state",
+        "text": "DeployKit",
+        "icon": "rocket",
+        "tooltip": "DeployKit：点击查看部署状态",
+        "command": "deploykit.status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "binaryPath",
+        "title": "deploykit 可执行文件",
+        "description": "deploykit.exe 的完整路径；留空则先找工作区下的 deploykit.exe，再找 PATH 中的 deploykit",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "configPath",
+        "title": "默认部署配置",
+        "description": "相对工作区根的 deploy.yaml 路径，作为面板下拉的默认选中项；留空则自动识别（根目录或唯一子目录）",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "targets",
+        "title": "默认部署目标",
+        "description": "标签、主机名或 IP，每行一个；留空表示 deploy.yaml 里的全部主机",
+        "type": "string",
+        "multiline": true,
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}

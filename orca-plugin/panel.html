@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      /* Orca 把主题色注入为 CSS 变量，面板只引用变量即可跟随明暗主题 */
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 12px;
+        font-family: system-ui, sans-serif;
+        font-size: 13px;
+        color: var(--orca-foreground, #ddd);
+        background: var(--orca-background, transparent);
+      }
+      .project {
+        margin-bottom: 10px;
+      }
+      .project-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .project .name {
+        font-weight: 600;
+      }
+      button.link {
+        padding: 2px 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--orca-muted-foreground, #999);
+        font-size: 12px;
+      }
+      button.link:hover {
+        border-color: var(--orca-border, #555);
+        color: var(--orca-foreground, #ddd);
+      }
+      .muted {
+        color: var(--orca-muted-foreground, #999);
+        font-size: 12px;
+        word-break: break-all;
+      }
+      .muted.warn {
+        color: var(--orca-warning-foreground, #e5a50a);
+      }
+      label.field {
+        display: block;
+        margin: 10px 0 4px;
+        color: var(--orca-muted-foreground, #999);
+      }
+      input[type='text'],
+      select {
+        width: 100%;
+        padding: 5px 8px;
+        border: 1px solid var(--orca-border, #555);
+        border-radius: 6px;
+        background: var(--orca-input-background, transparent);
+        color: var(--orca-foreground, #ddd);
+        font: inherit;
+      }
+      .options {
+        display: flex;
+        gap: 12px;
+        margin-top: 8px;
+        color: var(--orca-muted-foreground, #999);
+      }
+      .options label {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+      }
+      .row input {
+        flex: 1;
+      }
+      .row button {
+        flex: 0 0 auto;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      button {
+        padding: 6px 8px;
+        border: 1px solid var(--orca-border, #555);
+        border-radius: 6px;
+        background: var(--orca-secondary, #2a2a2a);
+        color: var(--orca-foreground, #ddd);
+        cursor: pointer;
+        font: inherit;
+      }
+      button.primary {
+        background: var(--orca-primary, #3b82f6);
+        border-color: var(--orca-primary, #3b82f6);
+        color: #fff;
+      }
+      button.wide {
+        grid-column: 1 / -1;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .status {
+        margin-top: 10px;
+        min-height: 1.4em;
+        color: var(--orca-muted-foreground, #999);
+      }
+      pre.log {
+        margin: 8px 0 0;
+        padding: 8px;
+        max-height: 45vh;
+        overflow: auto;
+        border: 1px solid var(--orca-border, #555);
+        border-radius: 6px;
+        background: var(--orca-secondary, rgba(0, 0, 0, 0.15));
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="project">
+      <div class="project-head">
+        <div class="name" id="project-name">读取工作区…</div>
+        <button id="refresh" class="link" type="button" title="重新读取工作区与 deploy.yaml 列表">刷新</button>
+      </div>
+      <div class="muted" id="project-meta"></div>
+      <div class="muted" id="binary-info"></div>
+    </div>
+
+    <label class="field" for="config">部署配置</label>
+    <select id="config"></select>
+
+    <label class="field" for="password">SSH 密码（保存在本机加密存储，部署时自动使用）</label>
+    <div class="row">
+      <input id="password" type="password" placeholder="留空使用环境变量或私钥" />
+      <button id="save-password" type="button">保存</button>
+    </div>
+
+    <label class="field" for="targets">目标（标签 / 主机名 / IP，留空表示全部主机）</label>
+    <input id="targets" type="text" placeholder="例如 test 或 10.0.0.11" />
+
+    <div class="options">
+      <label><input id="skip-build" type="checkbox" />跳过构建</label>
+      <label><input id="skip-upload" type="checkbox" />跳过上传</label>
+      <label><input id="auto-rollback" type="checkbox" />失败自动回滚</label>
+    </div>
+
+    <div class="actions">
+      <button id="plan">查看计划</button>
+      <button id="status">查看状态</button>
+      <button id="deploy" class="primary">部署</button>
+      <button id="rollback">回滚</button>
+      <button id="cancel" class="wide" disabled>停止当前任务</button>
+    </div>
+
+    <div class="status" id="status-line"></div>
+    <pre class="log" id="log"></pre>
+
+    <script>
+      'use strict'
+      // 面板与 worker 的协议：plugin.request 发命令，orca.plugin.on 收日志与完成事件
+      var state = { workspaceId: null, runId: 0, running: false }
+      var logEl = document.getElementById('log')
+      var statusEl = document.getElementById('status-line')
+      var buttons = ['plan', 'status', 'deploy', 'rollback'].map(function (id) {
+        return document.getElementById(id)
+      })
+
+      function append(text) {
+        var atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 8
+        logEl.textContent = logEl.textContent === '' ? text : logEl.textContent + '\n' + text
+        if (atBottom) {
+          logEl.scrollTop = logEl.scrollHeight
+        }
+      }
+
+      function appendLines(lines) {
+        if (!Array.isArray(lines) || lines.length === 0) {
+          return
+        }
+        lines.forEach(function (line) {
+          append(String(line))
+        })
+      }
+
+      function setLog(text) {
+        logEl.textContent = text || ''
+        logEl.scrollTop = logEl.scrollHeight
+      }
+
+      function setRunning(running) {
+        state.running = running
+        buttons.forEach(function (button) {
+          button.disabled = running
+        })
+        document.getElementById('cancel').disabled = !running
+        statusEl.textContent = running ? '任务执行中…' : ''
+      }
+
+      function errorText(error) {
+        var code = error && error.code ? error.code + ': ' : ''
+        return code + ((error && error.message) || String(error))
+      }
+
+      function loadInfo() {
+        return orca.plugin
+          .request('deploykit.info', { workspaceId: state.workspaceId })
+          .then(function (info) {
+            state.workspaceId = info.workspace.id
+            document.getElementById('project-name').textContent = info.workspace.name
+            var meta = info.workspace.path + (info.workspace.branch ? ' · ' + info.workspace.branch : '')
+            if (!info.hasConfig) {
+              meta += ' · 缺少 deploy.yaml'
+            }
+            document.getElementById('project-meta').textContent = meta
+            var binaryEl = document.getElementById('binary-info')
+            if (info.binary.available) {
+              binaryEl.className = 'muted'
+              binaryEl.textContent = info.binary.source === 'path'
+                ? 'deploykit: PATH 中的 ' + info.binary.command
+                : 'deploykit: ' + info.binary.command
+            } else {
+              // 提前暴露问题，避免点部署才发现找不到可执行文件
+              binaryEl.className = 'muted warn'
+              binaryEl.textContent = '未找到 deploykit：请装进 PATH，或在插件设置里填写可执行文件路径'
+            }
+            if (info.binary.source === 'settings') {
+              document.getElementById('project-meta').title = info.binary.command
+            }
+            document.getElementById('password').placeholder = info.hasPassword
+              ? '已保存，留空即用'
+              : '留空使用环境变量或私钥'
+            fillConfigs(info)
+          })
+          .catch(function (error) {
+            document.getElementById('project-name').textContent = '无法读取工作区'
+            statusEl.textContent = errorText(error)
+          })
+      }
+
+      // 刷新只更新面板缓存（配置列表、密码状态）；deploy.yaml 内容每次操作都会重新读取
+      function refresh() {
+        var current = document.getElementById('config').value
+        return loadInfo().then(function () {
+          var select = document.getElementById('config')
+          if (!current) {
+            return
+          }
+          // 保留下拉里已有的选择，避免刷新把用户选的模块重置
+          Array.prototype.some.call(select.options, function (option) {
+            if (option.value === current) {
+              select.value = current
+              return true
+            }
+            return false
+          })
+        })
+      }
+
+      // 工作区里可能有多份 deploy.yaml（多模块仓库），全部列出来供选择，避免去设置里改
+      function fillConfigs(info) {
+        var configSelect = document.getElementById('config')
+        var configs = Array.isArray(info.configs) ? info.configs : []
+        configSelect.textContent = ''
+        configSelect.disabled = configs.length === 0
+        if (configs.length === 0) {
+          var empty = document.createElement('option')
+          empty.value = ''
+          empty.textContent = '未找到 deploy.yaml'
+          configSelect.appendChild(empty)
+          return
+        }
+        configs.forEach(function (path) {
+          var option = document.createElement('option')
+          option.value = path
+          option.textContent = path.indexOf(info.workspace.path) === 0
+            ? path.slice(info.workspace.path.length + 1)
+            : path
+          configSelect.appendChild(option)
+        })
+        if (info.configPath) {
+          configSelect.value = info.configPath
+        }
+      }
+
+      // 重新打开面板时恢复 worker 里最近一次任务的日志
+      function restore() {
+        return orca.plugin
+          .request('deploykit.state', {})
+          .then(function (snapshot) {
+            if (!snapshot || snapshot.runId === 0) {
+              return
+            }
+            state.runId = snapshot.runId
+            setLog(snapshot.logs)
+            if (snapshot.running) {
+              setRunning(true)
+            } else if (snapshot.ok === false) {
+              statusEl.textContent = '上次任务失败（退出码 ' + snapshot.exitCode + '）'
+            }
+          })
+          .catch(function () {
+            // 状态恢复失败不影响使用
+          })
+      }
+
+      function run(command) {
+        if (state.running) {
+          return
+        }
+        setRunning(true)
+        orca.plugin
+          .request('deploykit.run', {
+            workspaceId: state.workspaceId,
+            command: command,
+            configPath: document.getElementById('config').value,
+            password: document.getElementById('password').value,
+            targets: document.getElementById('targets').value,
+            skipBuild: document.getElementById('skip-build').checked,
+            skipUpload: document.getElementById('skip-upload').checked,
+            autoRollback: document.getElementById('auto-rollback').checked
+          })
+          .then(function (started) {
+            state.runId = started.runId
+            // 用 worker 里的完整日志覆盖，补齐请求返回前已推送的那几行
+            return orca.plugin.request('deploykit.state', {}).then(function (snapshot) {
+              if (snapshot && snapshot.runId === started.runId) {
+                setLog(snapshot.logs)
+              }
+            })
+          })
+          .catch(function (error) {
+            append('[ERROR] ' + errorText(error))
+            setRunning(false)
+          })
+      }
+
+      orca.plugin.on('deploykit.log', function (message) {
+        if (!message || (state.runId !== 0 && message.runId < state.runId)) {
+          return
+        }
+        state.runId = message.runId
+        appendLines(message.lines)
+      })
+
+      orca.plugin.on('deploykit.done', function (message) {
+        if (!message || message.runId !== state.runId) {
+          return
+        }
+        setRunning(false)
+        var result = message.cancelled
+          ? '已停止'
+          : message.ok
+            ? '成功'
+            : '失败（退出码 ' + message.exitCode + '）'
+        append('==> ' + message.command + ' ' + result)
+        statusEl.textContent = '任务' + result
+      })
+
+      document.getElementById('cancel').addEventListener('click', function () {
+        statusEl.textContent = '正在停止…'
+        orca.plugin
+          .request('deploykit.cancel', {})
+          .then(function (result) {
+            if (!result.cancelled) {
+              statusEl.textContent = '没有正在运行的任务'
+            }
+          })
+          .catch(function (error) {
+            statusEl.textContent = '停止失败：' + errorText(error)
+          })
+      })
+
+      document.getElementById('plan').addEventListener('click', function () {
+        run('plan')
+      })
+      document.getElementById('refresh').addEventListener('click', function () {
+        refresh()
+      })
+      document.getElementById('save-password').addEventListener('click', function () {
+        var input = document.getElementById('password')
+        orca.plugin
+          .request('deploykit.savePassword', { password: input.value })
+          .then(function (result) {
+            input.value = ''
+            input.placeholder = result.saved ? '已保存，留空即用' : '留空使用环境变量或私钥'
+            statusEl.textContent = result.saved ? '密码已保存，部署时自动使用' : '已清除保存的密码'
+          })
+          .catch(function (error) {
+            statusEl.textContent = '保存密码失败：' + errorText(error)
+          })
+      })
+      document.getElementById('deploy').addEventListener('click', function () {
+        run('up')
+      })
+      document.getElementById('status').addEventListener('click', function () {
+        run('status')
+      })
+      // 沙箱 iframe 里 window.confirm 可能被禁用，改成「再点一次确认」
+      var rollbackButton = document.getElementById('rollback')
+      var rollbackArmed = null
+      rollbackButton.addEventListener('click', function () {
+        if (rollbackArmed !== null) {
+          clearTimeout(rollbackArmed)
+          rollbackArmed = null
+          rollbackButton.textContent = '回滚'
+          run('rollback')
+          return
+        }
+        if (state.running) {
+          return
+        }
+        rollbackButton.textContent = '确认回滚？'
+        rollbackArmed = setTimeout(function () {
+          rollbackArmed = null
+          rollbackButton.textContent = '回滚'
+        }, 3000)
+      })
+
+      loadInfo().then(restore)
+    </script>
+  </body>
+</html>

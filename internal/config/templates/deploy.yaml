@@ -24,6 +24,9 @@ remote:
 
 hosts:
   - name: test-1
+    # sshHost：直接复用 ~/.ssh/config 里已有的 Host 别名，
+    # 自动补全 ip/user/port/key；换电脑只要同步一份 ssh config
+    # sshHost: oa-test
     ip: 172.16.66.135
     port: 22
     user: root

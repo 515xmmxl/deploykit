@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"deploykit/internal/config"
-	"deploykit/internal/sshx"
+	"github.com/515xmmxl/deploykit/internal/config"
+	"github.com/515xmmxl/deploykit/internal/sshx"
 )
 
 // Options 部署/回滚/查询的公共参数。
@@ -24,6 +24,7 @@ type Options struct {
 	ArtifactPath string // 本地产物绝对路径（up 使用）
 	DryRun       bool
 	AutoRollback bool // start 或健康检查失败时自动恢复本次备份
+	SkipUpload   bool // 不传产物、不备份，直接用远端现有包执行启停与健康检查
 }
 
 // Build 在项目根目录执行构建命令，返回产物绝对路径。
@@ -44,6 +45,30 @@ func Build(cfg *config.Config, out io.Writer) (string, error) {
 	return artifact, nil
 }
 
+// Deploy 先按需构建，再执行 Up；dry-run 既不构建也不连接主机。
+// CLI 的 up 与 MCP 的 deploy_run 共用这条入口，避免构建前处理重复。
+func Deploy(opts Options, skipBuild bool) error {
+	artifact := opts.Config.Build.Artifact
+	if !filepath.IsAbs(artifact) {
+		artifact = filepath.Join(opts.Config.RootDir, artifact)
+	}
+	// 不传包时构建没有意义，也不检查产物是否存在（用的是远端现有包）
+	if !opts.DryRun && !opts.SkipUpload {
+		if skipBuild {
+			if _, err := os.Stat(artifact); err != nil {
+				return fmt.Errorf("指定了 --skip-build，但构建产物不存在: %s", artifact)
+			}
+		} else {
+			var err error
+			if artifact, err = Build(opts.Config, opts.Out); err != nil {
+				return err
+			}
+		}
+	}
+	opts.ArtifactPath = artifact
+	return Up(opts)
+}
+
 // Up 执行完整部署：上传到临时目录 -> 备份旧包 -> 原子替换 -> 停服 -> 启服 -> 健康检查。
 func Up(opts Options) error {
 	cfg := opts.Config
@@ -54,7 +79,11 @@ func Up(opts Options) error {
 	if opts.DryRun {
 		for _, h := range opts.Hosts {
 			fmt.Fprintf(opts.Out, "[%s] 目标 %s@%s:%d 目录 %s\n", h.Name, h.User, h.IP, h.Port, dir)
-			fmt.Fprintf(opts.Out, "[%s] 上传 %s -> %s/%s（备份到 %s/.deploykit/backups/%s）\n", h.Name, opts.ArtifactPath, dir, base, dir, ts)
+			if opts.SkipUpload {
+				fmt.Fprintf(opts.Out, "[%s] 跳过上传，直接使用远端现有包 %s/%s\n", h.Name, dir, base)
+			} else {
+				fmt.Fprintf(opts.Out, "[%s] 上传 %s -> %s/%s（备份到 %s/.deploykit/backups/%s）\n", h.Name, opts.ArtifactPath, dir, base, dir, ts)
+			}
 			if cfg.Remote.Stop != "" {
 				fmt.Fprintf(opts.Out, "[%s] 停服: %s\n", h.Name, cfg.Remote.Stop)
 			}
@@ -154,34 +183,39 @@ func deployOneHost(opts Options, h config.Host, base, ts string, logf func(strin
 	dir := strings.TrimRight(cfg.Remote.Dir, "/")
 	tmpDir := dir + "/.deploykit/tmp/" + ts
 	backupDir := dir + "/.deploykit/backups/" + ts
-
-	if out, err := client.RunOutput(fmt.Sprintf("mkdir -p %s %s", shQuote(tmpDir), shQuote(backupDir))); err != nil {
-		return fmt.Errorf("创建远端目录失败: %w (%s)", err, strings.TrimSpace(out))
-	}
-	// 无论成功失败都清掉本次临时目录，避免残留占用远端磁盘
-	defer client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
-
-	// 旧产物存在则先备份，供 rollback 与 --auto-rollback 使用
 	backedUp := false
-	if _, err := client.RunOutput(fmt.Sprintf("test -f %s", shQuote(dir+"/"+base))); err == nil {
-		if out, err := client.RunOutput(fmt.Sprintf("cp -a %s %s", shQuote(dir+"/"+base), shQuote(backupDir+"/"+base))); err != nil {
-			return fmt.Errorf("备份旧版本失败: %w (%s)", err, strings.TrimSpace(out))
-		}
-		backedUp = true
-		logf("已备份旧版本 -> %s", backupDir)
-	}
 
-	// 先传到临时目录再 mv 替换，避免上传中断把线上包写坏
-	logf("上传 %s -> %s", opts.ArtifactPath, dir+"/"+base)
-	if _, err := client.Upload(opts.ArtifactPath, tmpDir+"/"+base, func(written, total int64) {
-		logf("上传进度 %d%% (%s/%s)", written*100/total, formatBytes(written), formatBytes(total))
-	}); err != nil {
-		return fmt.Errorf("上传失败: %w", err)
+	// 跳过上传：不建临时目录、不备份，直接用远端现有包重启，适合只改配置或脚本的场景
+	if opts.SkipUpload {
+		logf("跳过上传，直接使用远端现有包 %s", dir+"/"+base)
+	} else {
+		if out, err := client.RunOutput(fmt.Sprintf("mkdir -p %s %s", shQuote(tmpDir), shQuote(backupDir))); err != nil {
+			return fmt.Errorf("创建远端目录失败: %w (%s)", err, strings.TrimSpace(out))
+		}
+		// 无论成功失败都清掉本次临时目录，避免残留占用远端磁盘
+		defer client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
+
+		// 旧产物存在则先备份，供 rollback 与 --auto-rollback 使用
+		if _, err := client.RunOutput(fmt.Sprintf("test -f %s", shQuote(dir+"/"+base))); err == nil {
+			if out, err := client.RunOutput(fmt.Sprintf("cp -a %s %s", shQuote(dir+"/"+base), shQuote(backupDir+"/"+base))); err != nil {
+				return fmt.Errorf("备份旧版本失败: %w (%s)", err, strings.TrimSpace(out))
+			}
+			backedUp = true
+			logf("已备份旧版本 -> %s", backupDir)
+		}
+
+		// 先传到临时目录再 mv 替换，避免上传中断把线上包写坏
+		logf("上传 %s -> %s", opts.ArtifactPath, dir+"/"+base)
+		if _, err := client.Upload(opts.ArtifactPath, tmpDir+"/"+base, func(written, total int64) {
+			logf("上传进度 %d%% (%s/%s)", written*100/total, formatBytes(written), formatBytes(total))
+		}); err != nil {
+			return fmt.Errorf("上传失败: %w", err)
+		}
+		if out, err := client.RunOutput(fmt.Sprintf("mv -f %s %s", shQuote(tmpDir+"/"+base), shQuote(dir+"/"+base))); err != nil {
+			return fmt.Errorf("替换产物失败: %w (%s)", err, strings.TrimSpace(out))
+		}
+		logf("已上传并替换 %s", dir+"/"+base)
 	}
-	if out, err := client.RunOutput(fmt.Sprintf("mv -f %s %s", shQuote(tmpDir+"/"+base), shQuote(dir+"/"+base))); err != nil {
-		return fmt.Errorf("替换产物失败: %w (%s)", err, strings.TrimSpace(out))
-	}
-	logf("已上传并替换 %s", dir+"/"+base)
 
 	// start 或健康检查失败时按需用本次备份自动回滚，避免服务停留在坏版本
 	fail := func(cause error) error {

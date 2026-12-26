@@ -14,7 +14,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 
-	"deploykit/internal/config"
+	"github.com/515xmmxl/deploykit/internal/config"
 )
 
 // Client 封装一次 SSH 连接及其 SFTP 会话。

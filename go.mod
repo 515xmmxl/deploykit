@@ -1,4 +1,4 @@
-module deploykit
+module github.com/515xmmxl/deploykit
 
 go 1.26.0
 

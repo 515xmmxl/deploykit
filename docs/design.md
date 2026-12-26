@@ -21,9 +21,9 @@
 
 | 项 | 值 |
 |---|---|
-| 语言 | Go（`go.mod` 声明 `go 1.24`，本机工具链 go1.27.5，路径 `D:\APP\Go\bin\go.exe`） |
+| 语言 | Go（`go.mod` 声明 `go 1.26.0`，便携工具链 `1.27.5` 解压在项目根 `.tools/go`） |
 | 依赖 | `gopkg.in/yaml.v3`、`golang.org/x/crypto/ssh`（含 `knownhosts`、`agent`）、`github.com/pkg/sftp`、`github.com/Microsoft/go-winio`（Windows ssh-agent 命名管道） |
-| 构建 | `go build -o deploykit.exe .`（在项目根目录执行） |
+| 构建 | `& .\.tools\go\bin\go.exe build -o deploykit.exe .`（在项目根目录执行；本机已装全局 go 时可直接 `go build`） |
 | 模块代理 | 本机 `GOPROXY=https://goproxy.io,https://goproxy.cn,direct`；goproxy.io 会卡住时改用 `$env:GOPROXY='https://goproxy.cn,direct'` |
 
 **本机透明加密注意事项（重要）**
@@ -33,26 +33,44 @@
 - `compile.exe` 正常；但 Trae 的沙箱内跑 `go build` 会读密文，需要在 Trae 里用非沙箱模式执行，或直接在 PowerShell / GoLand 里构建。
 - 新建/修改文件统一用 Write/Edit 工具，不要用 `cp` 或重定向从旧文件复制。
 
+**本机 Go 工具链**
+
+- 本机没有全局 `go`，项目用便携版：下载 `go1.27.5.windows-amd64.zip` 解压到项目根 `.tools/go`，构建走 `& .\.tools\go\bin\go.exe build -o deploykit.exe .`。
+- `.tools/`、`deploykit.exe` 已在 `.gitignore`，不入库；不要安装到 C 盘。
+
 ## 3. 目录结构
 
 ```
 deploykit/
-├── main.go                          # CLI 入口：init / up / rollback / status、参数拆分
+├── main.go                          # CLI 入口：init / up / rollback / status / hosts / mcp、参数拆分
 ├── go.mod / go.sum
-├── .gitignore                       # 忽略 deploykit.exe、dist、deploy.yaml
+├── .gitignore                       # 忽略 deploykit.exe、.tools、dist、deploy.yaml
+├── README.md / README.en.md          # 中文/英文说明、配置参考、安全边界
+├── LICENSE                          # MIT
+├── .github/workflows/               # ci.yml（三平台 build+test）、release.yml（GoReleaser）
+├── .goreleaser.yaml                 # 多平台二进制打包（win/linux/darwin × amd64/arm64）
 ├── docs/design.md                   # 本文档
+├── skills/deploy/SKILL.md           # agent skill（npx skills add 安装）
+├── orca-plugin/                     # Orca 插件（独立目录：仓库根含 .tools/.git 会超安装体积限制）
+│   ├── orca-plugin.json             # 清单（trusted-worker + 侧边栏面板 + 状态栏）
+│   ├── main.mjs                     # worker：spawn deploykit、日志回流、通知
+│   └── panel.html                   # 侧边栏面板（无构建步骤）
 ├── AGENTS.md                        # 给 AI 的精简说明（指向本文档）
 └── internal/
     ├── config/
     │   ├── config.go                # 配置结构、Load、默认值、校验、SelectHosts
+    │   ├── sshconfig.go             # ~/.ssh/config 解析（hosts[].sshHost 别名）
     │   ├── template.go              # go:embed 模板
     │   └── templates/deploy.yaml    # deploykit init 生成的模板（也是配置规格）
     ├── sshx/
     │   ├── client.go                # SSH/SFTP 封装、认证、known_hosts
     │   ├── agent_windows.go         # Windows ssh-agent 命名管道连接
-    │   └── agent_unix.go            # Unix ssh-agent 套接字连接
-    └── deploy/
-        └── pipeline.go              # Build / Up / Rollback / Status、并发与日志
+    │   └── agent_unix.go            # Unix ssh-agent socket 连接
+    ├── deploy/
+    │   └── pipeline.go              # Build / Deploy / Up / Rollback / Status / Hosts、并发与日志
+    └── mcp/
+        ├── server.go                # MCP stdio JSON-RPC 循环与握手
+        └── tools.go                 # 4 个部署工具定义与执行
 ```
 
 ## 4. 配置规格（deploy.yaml）
@@ -72,7 +90,8 @@ deploykit/
 | `remote.healthCheck.interval` | 重试间隔（`2s` 这类时长字符串） | 2s |
 | `remote.keepReleases` | 保留最近几份备份 | 3 |
 | `hosts[].name` | 主机名（唯一，用于日志前缀与选择） | 等于 ip |
-| `hosts[].ip` | 主机 IP，**必填** | - |
+| `hosts[].sshHost` | 复用 `~/.ssh/config` 的 Host 别名，补全 ip/user/port/key（显式字段优先） | 空 |
+| `hosts[].ip` | 主机 IP，**必填**（用了 sshHost 可省略） | - |
 | `hosts[].port` | SSH 端口 | 22 |
 | `hosts[].user` | SSH 用户 | root |
 | `hosts[].key` | 私钥路径，支持 `~`；不填则尝试默认私钥 | `~/.ssh/id_ed25519`、`~/.ssh/id_rsa` |
@@ -82,6 +101,7 @@ deploykit/
 
 **认证**（`internal/sshx/client.go`）
 
+- 主机参数可来自 `~/.ssh/config`：`hosts[].sshHost` 填 Host 别名，自动补全 ip/user/port/key；deploy.yaml 显式字段优先，适合多台电脑共用一份 SSH 配置。
 - 优先级：环境变量密码 > ssh-agent > 私钥。
 - 密码不写进 yaml，只读环境变量：`DEPLOYKIT_PASSWORD_<主机名大写，非字母数字转下划线>` 优先，其次 `DEPLOYKIT_PASSWORD`。
 - ssh-agent：读取 `SSH_AUTH_SOCK`（Unix 套接字）；Windows 未设置时默认连命名管道 `\\.\pipe\openssh-ssh-agent`（依赖 `github.com/Microsoft/go-winio`，见 `agent_windows.go` / `agent_unix.go`）。agent 不可用时静默跳过。
@@ -93,10 +113,11 @@ deploykit/
 
 ```
 deploykit init [--file deploy.yaml]
-deploykit up <tag|主机名|IP>... [--file deploy.yaml] [--skip-build] [--dry-run] [--auto-rollback]
+deploykit up <tag|主机名|IP>... [--file deploy.yaml] [--skip-build] [--skip-upload] [--dry-run] [--auto-rollback] [--all]
 deploykit rollback <tag|主机名|IP>... [--file deploy.yaml]
 deploykit status <tag|主机名|IP>... [--file deploy.yaml]
 deploykit hosts [--file deploy.yaml]
+deploykit mcp [--file deploy.yaml] [--workdir 目录]
 ```
 
 - 目标选择：匹配 `hosts[].name`、`hosts[].ip` 或 `hosts[].tags`，多个条件取并集并去重；有未匹配的目标直接报错退出。
@@ -106,7 +127,8 @@ deploykit hosts [--file deploy.yaml]
 
 ## 6. 部署流程（`internal/deploy/pipeline.go`）
 
-1. **本地构建**（`deploykit up`，非 `--skip-build`/`--dry-run`）：在 `deploy.yaml` 所在目录执行 `build.command`（Windows 用 `cmd /c`，其他用 `sh -c`），并检查产物存在。
+1. **本地构建**（`deploykit up`，非 `--skip-build`/`--skip-upload`/`--dry-run`）：在 `deploy.yaml` 所在目录执行 `build.command`（Windows 用 `cmd /c`，其他用 `sh -c`），并检查产物存在。
+   `--skip-upload` 不构建、不备份、不传包，只执行远端停服/启服/健康检查，适合仅调整服务器配置或启停脚本后重启。
 2. **并发**：对每台目标主机起一个 goroutine（`runOnHosts`），日志加 `[主机名]` 前缀并用互斥锁保证整行输出，最后汇总失败主机。
 3. **单机流程**（`deployOneHost`）：
    - 连接 SSH + SFTP；
@@ -125,7 +147,27 @@ deploykit hosts [--file deploy.yaml]
 
 所有远端路径和参数用 `shQuote`（单引号包裹并转义 `'`）拼接，避免空格/特殊字符被 shell 解释。
 
-## 7. 关键设计决策
+## 7. MCP server（`deploykit mcp`）
+
+零第三方依赖：stdio 上按行收发 JSON-RPC 2.0，只实现 MCP 必需方法。
+
+- 生命周期：`initialize`（回显客户端协议版本，声明 `tools` 能力）→ `notifications/initialized`（不响应）→ `tools/list` / `tools/call`；`ping` 返回空结果。
+- 错误：解析失败 `-32700`、未知方法 `-32601`、未知工具或参数非法 `-32602`；工具执行失败走结果里的 `isError: true`，具体原因写在文本里。
+- 工具（`internal/mcp/tools.go`）：
+
+| 工具 | 等价命令 | 说明 |
+|---|---|---|
+| `deploy_plan` | `up --dry-run` | 只读，不构建、不连接主机 |
+| `deploy_run` | `up` | 可选 `skipBuild`、`autoRollback` |
+| `deploy_status` | `status` | 只读 |
+| `deploy_rollback` | `rollback` | 覆盖线上包并重启 |
+
+- 参数 `hosts` 省略时作用于全部主机，兼容数组与单个字符串两种写法。
+- 输出：捕获 `deploy.Options.Out` 的日志（带锁 buffer），超过 16000 字节保留首尾；失败时末尾追加 `[ERROR]` 行。
+- stdout 只写协议消息，诊断信息一律写 stderr；请求串行处理，部署本身不适合并发。
+- 注册方式：MCP 客户端里配置命令 `deploykit mcp --workdir <业务项目根目录>`，`deploy.yaml` 相对该目录解析。
+
+## 8. 关键设计决策
 
 - **兼容现有目录布局**：产物直接放 `remote.dir`，启停脚本仍在原处（对齐用户现有 `start.sh` 布局），不强制 `releases/current` 软链结构；备份/临时文件藏在 `.deploykit/` 下。
 - **原子替换**：先传 tmp 再 `mv`，同分区 rename 是原子的。
@@ -133,7 +175,7 @@ deploykit hosts [--file deploy.yaml]
 - **不引入第三方 CLI 框架**（cobra 等），标准库 `flag` + 子命令分发，减少依赖。
 - **默认跳过 `vet`**：受透明加密影响无法运行，见第 2 节。
 
-## 8. 待办（按阶段）
+## 9. 待办（按阶段）
 
 ### 阶段 0 收尾（CLI 打磨）
 
@@ -142,38 +184,46 @@ deploykit hosts [--file deploy.yaml]
 - [x] 上传进度输出（每 10% 打印已传/总字节）
 - [x] 支持带口令私钥或 ssh-agent（ssh-agent 走 `SSH_AUTH_SOCK`，Windows 默认连 `\\.\pipe\openssh-ssh-agent`，依赖 `go-winio`；带口令私钥从 `DEPLOYKIT_KEY_PASSPHRASE_<主机名>` / `DEPLOYKIT_KEY_PASSPHRASE` 取口令）
 - [x] `deploykit hosts`：列出主机并测试 SSH 连通性
-- [ ] 单元测试：`config.Load/SelectHosts`、`shQuote`、`splitArgs`、`Duration.UnmarshalYAML`
+- [x] 单元测试：`config.Load/SelectHosts`、`sshHost` 解析、`shQuote`、`formatBytes`、`splitArgs`、`Duration.UnmarshalYAML`
 - [ ] 支持前端静态包（zip/tar 上传并解压）、多产物、Docker 镜像部署（按需，未确认）
 - [ ] 支持多环境差异配置（如 prod 标签、不同 remote.dir）——目前靠 tags + 不同 hosts 实现
 
 ### 阶段 1：MCP + Skill（零插件 API 依赖）
 
-- [ ] `deploykit mcp`：stdio MCP server，工具建议：
-  - `deploy_plan`（等价 dry-run）
-  - `deploy_run`（参数：tag/host、是否跳过构建）
-  - `deploy_status`
-  - `deploy_rollback`
+- [x] `deploykit mcp`：stdio MCP server，工具：`deploy_plan`、`deploy_run`（`skipBuild` / `autoRollback`）、`deploy_status`、`deploy_rollback`
 - [ ] 在 Orca 的 `Settings → Integrations → MCP` 注册后，agent 可直接调用上述工具
-- [ ] 仓库增加 `skills/deploy/SKILL.md`，可用 `npx skills add <repo> --skill deploy` 安装
+- [x] 仓库增加 `skills/deploy/SKILL.md`，可用 `npx skills add <repo> --skill deploy` 安装
 - [ ] 参考：Orca MCP 文档 https://www.onorca.dev/docs/cli/skills
 
 ### 阶段 2：Orca 插件壳（体验层）
 
-- [ ] 用 `orca plugin create` 建插件，`orca-plugin.json` 使用 `trusted-worker`（worker 是独立 Node 进程，可用 `node:` 内置模块、可读 SSH 密钥，官方明确不是沙箱）+ `sandboxed-ui` 面板
-- [ ] 申请能力：`workspace:read`（读当前项目/分支/worktree）、`terminal:send`/`terminal:read`（可选）、`storage:own`、`secrets:own`、`notifications:show`
-- [ ] 面板（iframe，网络关闭，只能经 `window.orca` 通信）：环境/主机列表、部署按钮、日志区
-- [ ] worker：读取当前 workspace 路径下的 `deploy.yaml`，调用 `deploykit.exe`（`child_process`）或直接复用逻辑；日志经 panel bridge 回流；结束 `notifications.show`
+- [x] 插件骨架：`orca-plugin/orca-plugin.json`（manifest format 2，`trusted-worker` + `html` 面板 + 2 个命令 + 状态栏项 + 3 个设置：可执行文件路径、部署配置路径、默认目标），插件文件放 `orca-plugin/` 子目录；本地安装选该目录（仓库根含 `.tools`/`.git`，会被判"超过安装大小或文件数量限制"），发布时把该目录作为独立仓库根
+- [x] capabilities：`workspace:read`（`workspace.list` 取工作区路径）、`notifications:show`（完成通知）、`settings:own`（可执行文件路径、配置路径与默认目标）、`secrets:own`（本机加密保存 SSH 密码）
+- [x] worker（`main.mjs`）：`workspace.list` 定位本机工作区 → spawn `deploykit --file <绝对配置路径>`（未选目标时加 `--all`）→ 日志按 150ms / 50 行合批 `panels.post` → 完成后 `notifications.show` 并更新状态栏
+- [x] 面板（`panel.html`，无构建步骤）：项目名/分支/路径、部署配置下拉（工作区根与一层子目录里的所有 deploy.yaml）、刷新按钮（重读配置列表并保留当前选择）、SSH 密码输入与保存、目标输入、跳过构建/跳过上传、计划/部署/状态/回滚、停止当前任务、实时日志；重新打开时用 `deploykit.state` 恢复上次日志
+- [x] `deploykit up|rollback|status --all`：插件不选目标时作用于全部主机（MCP 里是同一语义）
+- [ ] 在 Orca 里从文件夹安装并联调：设置 `binaryPath` 指向 `deploykit.exe`，真实主机走一次计划 → 部署
+- [ ] 可选：面板直接列出 `deploy.yaml` 的主机/标签（需要 worker 解析 YAML，目前用文本输入）
 - [ ] 注意：`terminal.create` 只能"在某个 workspace 里开终端并执行命令"，终端归属该 workspace 所在主机（本地/WSL/SSH），不能任意开远端主机终端；因此远端启停仍由 deploykit 自己的 SSH 完成
 - [ ] 调试：`orca plugin dev watch`、`orca plugin dev emit/request`；参考 `docs/reference/plugin-authoring.md`、`examples/plugins/hello-orca`、`examples/plugins/hello-worker-panel`
-- [ ] 发布：推 Git 仓库后 `orca plugin install <owner>/<repo>`，再考虑进 catalog
+
+**插件关键约束（实测本机 Orca 1.4.259）**
+
+- `plugin.request` 最长等 120 秒、结果 1MiB；`panels.post` 单条 256KiB、限速 200 条/10s —— 所以部署请求立即返回 `runId`，日志与结果走事件推送。
+- `workspace.readContext` 不含路径，必须用 worker 的 `workspace.list`；远端工作区（`hostId` 为 `ssh:`/`runtime:`）的路径在本机不可用，插件直接拒绝。
+- `contributes.statusBarItems`（>=1.4.248）让 worker 常驻，部署不会因空闲被停；本机 Orca 1.4.259 不支持 `contributes.mcpServers`（>=1.4.276）。
+- 面板保存的 SSH 密码进 Orca 加密 secrets（`secrets:own`，本机钥匙串，不跨机），部署时以 `DEPLOYKIT_PASSWORD` 注入子进程；读不到 secrets 时回落到环境变量或私钥。
+- deploykit 可执行文件按「插件设置 > 工作区下的 exe > PATH」解析，面板显示实际来源；找不到时提前告警，避免点部署才失败。
 
 ### 阶段 3（可选）
 
-- [ ] GitHub 托管 + GitHub Actions + GoReleaser 多平台 Release（打 tag 自动发布）
+- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布）
+- [x] `go.mod` module 改为 `github.com/515xmmxl/deploykit` 并同步内部 import
+- [ ] 推 GitHub 仓库并打 `v0.1.0` 标签完成首次发布
 - [ ] VS Code / IDEA 插件壳（复用同一 CLI）
 - [ ] Orca automation 定时部署 / CI 集成
 
-## 9. 调研参考
+## 10. 调研参考
 
 - Orca 插件平台文档：https://www.greptile.com/grepository/stablyai/orca/docs/plugin-platform
 - Orca 插件作者指南：https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md
