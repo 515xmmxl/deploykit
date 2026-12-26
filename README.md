@@ -113,6 +113,7 @@ hosts:
 | 私钥 | `hosts[].key: ~/.ssh/id_ed25519`，留空自动找默认私钥 |
 | ssh-agent | 启动 agent 并 `ssh-add`，deploykit 自动使用（Windows 走 `\\.\pipe\openssh-ssh-agent`） |
 | 密码 | 环境变量 `DEPLOYKIT_PASSWORD_<主机名大写>` 或 `DEPLOYKIT_PASSWORD` |
+| 密码（Orca 插件） | 面板里可保存通用密码或按主机逐台保存，存 Orca 加密 secrets，部署时注入对应环境变量 |
 | 带口令私钥 | 口令走 `DEPLOYKIT_KEY_PASSPHRASE_<主机名大写>` 或 `DEPLOYKIT_KEY_PASSPHRASE` |
 
 主机名 `test-1` 对应 `DEPLOYKIT_PASSWORD_TEST_1`（大写，非字母数字转下划线）。

@@ -96,6 +96,40 @@
         flex: 0 0 auto;
       }
 
+      /* 每台主机一行密码：名字 + 输入框 + 保存 */
+      .host-list {
+        margin-top: 8px;
+        max-height: 180px;
+        overflow: auto;
+      }
+      .host-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .host-row input {
+        flex: 1;
+        height: 26px;
+      }
+      .host-row button {
+        height: 26px;
+        padding: 0 8px;
+        font-size: 12px;
+      }
+      .host-name {
+        flex: 0 0 38%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 11.5px;
+        color: var(--orca-muted-foreground, #999);
+      }
+      .host-empty {
+        font-size: 11.5px;
+        color: var(--orca-muted-foreground, #999);
+      }
+
       .options {
         display: flex;
         flex-wrap: wrap;
@@ -248,10 +282,11 @@
     <div class="group">
       <div class="group-title">SSH 密码</div>
       <div class="row">
-        <input id="password" type="password" placeholder="留空使用环境变量或私钥" />
+        <input id="password" type="password" placeholder="所有主机通用密码（可选）" />
         <button id="save-password" type="button">保存</button>
       </div>
-      <div class="group-hint">保存在本机加密存储，部署时自动使用，不会写入 deploy.yaml</div>
+      <div class="group-hint">保存在本机加密存储，部署时自动使用；单台主机可在下方单独设置</div>
+      <div id="host-passwords" class="host-list"></div>
     </div>
 
     <div class="group">
@@ -366,9 +401,10 @@
             }
 
             document.getElementById('password').placeholder = info.hasPassword
-              ? '已保存，留空即用'
-              : '留空使用环境变量或私钥'
+              ? '通用密码已保存，留空即用'
+              : '所有主机通用密码（可选）'
             fillConfigs(info)
+            loadHosts()
           })
           .catch(function (error) {
             document.getElementById('project-name').textContent = '无法读取工作区'
@@ -419,6 +455,71 @@
         if (info.configPath) {
           configSelect.value = info.configPath
         }
+      }
+
+      // 主机列表来自 deploykit targets --json，逐台保存密码后部署时自动注入
+      function loadHosts() {
+        return orca.plugin
+          .request('deploykit.hosts', {
+            workspaceId: state.workspaceId,
+            configPath: document.getElementById('config').value
+          })
+          .then(function (result) {
+            renderHosts(Array.isArray(result.hosts) ? result.hosts : [])
+          })
+          .catch(function () {
+            renderHosts([])
+          })
+      }
+
+      function renderHosts(hosts) {
+        var box = document.getElementById('host-passwords')
+        box.textContent = ''
+        if (hosts.length === 0) {
+          var empty = document.createElement('div')
+          empty.className = 'host-empty'
+          empty.textContent = '未读到主机（检查 deploy.yaml 是否存在）'
+          box.appendChild(empty)
+          return
+        }
+        hosts.forEach(function (host) {
+          var row = document.createElement('div')
+          row.className = 'host-row'
+
+          var label = document.createElement('span')
+          label.className = 'host-name'
+          label.textContent = host.name + ' · ' + host.user + '@' + host.ip
+          label.title = label.textContent
+
+          var input = document.createElement('input')
+          input.type = 'password'
+          input.placeholder = host.hasPassword ? '已保存，留空即用' : '未设置'
+
+          var button = document.createElement('button')
+          button.type = 'button'
+          button.textContent = '保存'
+          button.addEventListener('click', function () {
+            saveHostPassword(host.name, input)
+          })
+
+          row.appendChild(label)
+          row.appendChild(input)
+          row.appendChild(button)
+          box.appendChild(row)
+        })
+      }
+
+      function saveHostPassword(host, input) {
+        orca.plugin
+          .request('deploykit.savePassword', { host: host, password: input.value })
+          .then(function (result) {
+            input.value = ''
+            input.placeholder = result.saved ? '已保存，留空即用' : '未设置'
+            statusEl.textContent = result.saved ? host + ' 的密码已保存' : host + ' 的密码已清除'
+          })
+          .catch(function (error) {
+            statusEl.textContent = '保存失败：' + errorText(error)
+          })
       }
 
       // 重新打开面板时恢复 worker 里最近一次任务的日志
@@ -497,6 +598,9 @@
         statusEl.textContent = '任务' + result
       })
 
+      document.getElementById('config').addEventListener('change', function () {
+        loadHosts()
+      })
       document.getElementById('plan').addEventListener('click', function () {
         run('plan')
       })

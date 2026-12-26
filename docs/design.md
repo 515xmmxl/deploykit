@@ -206,7 +206,7 @@ deploykit version
 - [x] 插件骨架：`orca-plugin/orca-plugin.json`（manifest format 2，`trusted-worker` + `html` 面板 + 2 个命令 + 状态栏项 + 3 个设置：可执行文件路径、部署配置路径、默认目标），插件文件放 `orca-plugin/` 子目录；本地安装选该目录（仓库根含 `.tools`/`.git`，会被判"超过安装大小或文件数量限制"），发布时把该目录作为独立仓库根
 - [x] capabilities：`workspace:read`（`workspace.list` 取工作区路径）、`notifications:show`（完成通知）、`settings:own`（可执行文件路径、配置路径与默认目标）、`secrets:own`（本机加密保存 SSH 密码）
 - [x] worker（`main.mjs`）：`workspace.list` 定位本机工作区 → spawn `deploykit --file <绝对配置路径>`（未选目标时加 `--all`）→ 日志按 150ms / 50 行合批 `panels.post` → 完成后 `notifications.show` 并更新状态栏
-- [x] 面板（`panel.html`，无构建步骤）：项目名/分支/路径、部署配置下拉（工作区根与一层子目录里的所有 deploy.yaml）、刷新按钮（重读配置列表并保留当前选择）、SSH 密码输入与保存、目标输入、跳过构建/跳过上传、计划/部署/状态/回滚、停止当前任务、实时日志；重新打开时用 `deploykit.state` 恢复上次日志
+- [x] 面板（`panel.html`，无构建步骤）：项目名/分支/路径、部署配置下拉（工作区根与一层子目录里的所有 deploy.yaml）、刷新按钮（重读配置列表并保留当前选择）、SSH 密码（通用 + 按主机逐台保存，来自 `deploykit targets --json`）、目标输入、跳过构建/跳过上传、计划/部署/状态/回滚、停止当前任务、实时日志；重新打开时用 `deploykit.state` 恢复上次日志
 - [x] `deploykit up|rollback|status --all`：插件不选目标时作用于全部主机（MCP 里是同一语义）
 - [ ] 在 Orca 里从文件夹安装并联调：设置 `binaryPath` 指向 `deploykit.exe`，真实主机走一次计划 → 部署
 - [ ] 可选：面板直接列出 `deploy.yaml` 的主机/标签（需要 worker 解析 YAML，目前用文本输入）

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -36,6 +37,8 @@ func main() {
 		err = runStatus(os.Args[2:])
 	case "hosts":
 		err = runHosts(os.Args[2:])
+	case "targets":
+		err = runTargets(os.Args[2:])
 	case "mcp":
 		err = runMCP(os.Args[2:])
 	case "install":
@@ -67,6 +70,7 @@ func usage() {
   deploykit rollback <tag|主机名|IP>... [选项]         回滚到上一份备份并重启
   deploykit status <tag|主机名|IP>... [选项]           查看产物、进程与备份
   deploykit hosts [--file deploy.yaml]                列出全部主机并测试 SSH 连通性
+  deploykit targets [--json]                          列出配置里的主机（--json 供插件读取）
   deploykit mcp [--file deploy.yaml] [--workdir 目录]  以 MCP stdio server 运行，供 agent 调用
   deploykit install [--dry-run]                        把自身所在目录加入用户 PATH
   deploykit version                                   显示版本号
@@ -182,6 +186,51 @@ func runMCP(args []string) error {
 		}
 	}
 	return mcp.Serve(*file, version)
+}
+
+// runTargets 只读列出配置里的主机；--json 供 Orca 插件等程序消费，不连接 SSH。
+func runTargets(args []string) error {
+	fs := flag.NewFlagSet("targets", flag.ExitOnError)
+	file := fs.String("file", "deploy.yaml", "配置文件路径")
+	asJSON := fs.Bool("json", false, "以 JSON 输出")
+	flags, _ := splitArgs(args, valueFlags)
+	_ = fs.Parse(flags)
+
+	cfg, err := config.Load(*file)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		payload := struct {
+			Hosts []hostJSON `json:"hosts"`
+		}{Hosts: make([]hostJSON, 0, len(cfg.Hosts))}
+		for _, h := range cfg.Hosts {
+			payload.Hosts = append(payload.Hosts, hostJSON{Name: h.Name, IP: h.IP, User: h.User, Port: h.Port, Tags: h.Tags})
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(data))
+		return nil
+	}
+	for _, h := range cfg.Hosts {
+		tags := ""
+		if len(h.Tags) > 0 {
+			tags = " tags=" + strings.Join(h.Tags, ",")
+		}
+		fmt.Printf("%s\t%s@%s:%d%s\n", h.Name, h.User, h.IP, h.Port, tags)
+	}
+	return nil
+}
+
+// hostJSON 是小写键名的输出结构，避免直接序列化配置结构体时暴露 YAML 字段名。
+type hostJSON struct {
+	Name string   `json:"name"`
+	IP   string   `json:"ip"`
+	User string   `json:"user"`
+	Port int      `json:"port"`
+	Tags []string `json:"tags,omitempty"`
 }
 
 // runInstall 把 deploykit 所在目录写入用户 PATH，省去手工 setx 的步骤。

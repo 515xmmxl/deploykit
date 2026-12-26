@@ -64,15 +64,38 @@ export default async function activate(orca) {
     }
   })
 
-  // 密码存在 Orca 的加密 secrets 里，只在本机生效；部署时注入子进程环境变量
+  // 密码存在 Orca 的加密 secrets 里，只在本机生效；带 host 时按主机单独保存
   orca.panels.handle('deploykit.savePassword', async (input) => {
     const value = typeof input?.password === 'string' ? input.password.trim() : ''
+    const host = typeof input?.host === 'string' ? input.host.trim() : ''
+    const key = host === '' ? SECRET_KEY : hostSecretKey(host)
     if (value === '') {
-      await orca.secrets.delete(SECRET_KEY).catch(() => undefined)
+      await orca.secrets.delete(key).catch(() => undefined)
       return { saved: false }
     }
-    await orca.secrets.set(SECRET_KEY, value)
+    await orca.secrets.set(key, value)
     return { saved: true }
+  })
+
+  // 主机清单来自 deploykit targets --json，供面板逐台保存密码
+  orca.panels.handle('deploykit.hosts', async (input) => {
+    const workspace = await resolveWorkspace(orca, input)
+    const binary = await resolveBinary(orca, workspace)
+    const configs = scanConfigs(workspace.path)
+    const configPath = await resolveConfigPath(orca, workspace, input?.configPath, configs)
+    const hosts = await listHosts(binary, configPath, workspace.path)
+    const rows = []
+    for (const host of hosts) {
+      rows.push({
+        name: host.name,
+        ip: host.ip,
+        user: host.user,
+        port: host.port,
+        tags: Array.isArray(host.tags) ? host.tags : [],
+        hasPassword: (await hostPassword(orca, host.name)) !== ''
+      })
+    }
+    return { hosts: rows }
   })
 
   orca.panels.handle('deploykit.run', async (input) => startRun(orca, input))
@@ -137,9 +160,13 @@ async function startRun(orca, input) {
   emit(batch, `==> 工作目录 ${workspace.path}`)
   await updateStatusBar(orca)
 
-  // 有密码就注入 DEPLOYKIT_PASSWORD（deploykit 的全局密码变量），否则沿用环境变量/私钥
+  // 全局密码 + 按主机密码一起注入；主机专属变量优先，与 deploykit 的读取优先级一致
   const password = await loadPassword(orca, input?.password)
-  const env = password === '' ? process.env : { ...process.env, DEPLOYKIT_PASSWORD: password }
+  const env = { ...process.env }
+  if (password !== '') {
+    env.DEPLOYKIT_PASSWORD = password
+  }
+  Object.assign(env, await collectHostPasswords(orca, binary, configPath, workspace.path, targets))
 
   let child
   try {
@@ -367,6 +394,82 @@ async function loadPassword(orca, provided) {
     // 没有 secrets 能力或系统无钥匙串时退回环境变量/私钥
     return ''
   }
+}
+
+/** 主机专属密码的 secrets 键；主机名统一小写，避免大小写造成重复条目。 */
+function hostSecretKey(hostName) {
+  return `sshPassword:${hostName.toLowerCase()}`
+}
+
+async function hostPassword(orca, hostName) {
+  try {
+    const saved = await orca.secrets.get(hostSecretKey(hostName))
+    return typeof saved === 'string' ? saved : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 读取 deploykit targets --json；失败返回空数组，旧版 CLI 没有该命令时也能正常部署。 */
+async function listHosts(binary, configPath, cwd) {
+  try {
+    const output = await runCapture(binary.command, ['targets', '--json', '--file', configPath], cwd)
+    const parsed = JSON.parse(output)
+    return Array.isArray(parsed.hosts) ? parsed.hosts : []
+  } catch {
+    return []
+  }
+}
+
+/** 收集与本次目标匹配、且已保存密码的主机，转成 DEPLOYKIT_PASSWORD_<主机名大写>。 */
+async function collectHostPasswords(orca, binary, configPath, cwd, targets) {
+  const env = {}
+  for (const host of matchTargets(await listHosts(binary, configPath, cwd), targets)) {
+    const password = await hostPassword(orca, host.name)
+    if (password !== '') {
+      env[`DEPLOYKIT_PASSWORD_${envSuffix(host.name)}`] = password
+    }
+  }
+  return env
+}
+
+/** 与 deploykit 的 SelectHosts 一致：目标为空表示全部，否则匹配 name/ip/tags。 */
+function matchTargets(hosts, targets) {
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return hosts
+  }
+  return hosts.filter((host) => targets.some((target) =>
+    host.name === target || host.ip === target || (Array.isArray(host.tags) && host.tags.includes(target))))
+}
+
+/** 主机名转环境变量后缀：大写，非字母数字变下划线（与 deploykit 一致）。 */
+function envSuffix(hostName) {
+  return String(hostName).toUpperCase().replace(/[^A-Z0-9]/g, '_')
+}
+
+/** 执行命令并收集输出，用于 targets --json 这类短命令。 */
+function runCapture(command, args, cwd) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk
+    })
+    child.on('error', reject)
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve(stdout)
+        return
+      }
+      reject(new Error(stderr.trim() || `deploykit 退出码 ${code}`))
+    })
+  })
 }
 
 /** 部署配置路径，优先级：面板选择 > 插件设置 > 工作区根 > 唯一子目录候选。
