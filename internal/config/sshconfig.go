@@ -62,7 +62,7 @@ func parseSSHConfig(path string, depth int) ([]*sshBlock, error) {
 			blocks = append(blocks, current)
 		case "include":
 			for _, pattern := range strings.Fields(value) {
-				for _, included := range globSSHConfig(expandSSHPath(pattern)) {
+				for _, included := range globSSHConfig(resolveSSHIncludePath(pattern)) {
 					nested, err := parseSSHConfig(included, depth+1)
 					if err != nil {
 						continue
@@ -158,6 +158,19 @@ func expandSSHPath(path string) string {
 		return path
 	}
 	return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), string(os.PathSeparator)))
+}
+
+// resolveSSHIncludePath 解析 Include 路径：按 OpenSSH 规则，相对路径相对于 ~/.ssh 而不是当前目录。
+func resolveSSHIncludePath(pattern string) string {
+	expanded := expandSSHPath(pattern)
+	if filepath.IsAbs(expanded) {
+		return expanded
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return expanded
+	}
+	return filepath.Join(home, ".ssh", expanded)
 }
 
 // globSSHConfig 展开通配路径；没有通配符时按原样返回，交给 os.Open 报错。

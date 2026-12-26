@@ -7,6 +7,10 @@
       * {
         box-sizing: border-box;
       }
+      /* 作者样式里的 display 会覆盖 hidden，统一强制隐藏 */
+      [hidden] {
+        display: none !important;
+      }
       body {
         margin: 0;
         padding: 10px 12px 16px;
@@ -27,13 +31,15 @@
         gap: 6px;
       }
       .project-name {
+        min-width: 0;
         font-size: 14px;
         font-weight: 600;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .branch {
+      .branch,
+      .badge {
         flex: 0 0 auto;
         padding: 1px 7px;
         border-radius: 999px;
@@ -41,11 +47,28 @@
         color: var(--orca-muted-foreground, #999);
         font-size: 11px;
       }
+      .badge.warn {
+        background: rgba(198, 144, 38, 0.16);
+        color: #c69026;
+        font-weight: 500;
+      }
+      .badge.error {
+        background: rgba(229, 72, 77, 0.14);
+        color: #e5484d;
+        font-weight: 500;
+      }
       .head-sub,
       .head-hint {
         margin-top: 2px;
         font-size: 11.5px;
         color: var(--orca-muted-foreground, #999);
+      }
+      .head-sub {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .head-hint {
         word-break: break-all;
       }
       .head-hint.warn {
@@ -68,6 +91,31 @@
         font-size: 11.5px;
         color: var(--orca-muted-foreground, #999);
       }
+      /* 缺少配置或配置读取失败时的统一空状态 */
+      .empty-card {
+        padding: 10px 12px;
+        border: 1px dashed var(--orca-border, #555);
+        border-radius: 6px;
+        background: rgba(127, 127, 127, 0.06);
+      }
+      .empty-title {
+        margin-bottom: 4px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .empty-hint {
+        color: var(--orca-muted-foreground, #999);
+        font-size: 11.5px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .empty-actions {
+        margin-top: 8px;
+      }
+      .empty-card button {
+        height: 26px;
+        font-size: 12px;
+      }
 
       input[type='text'],
       input[type='password'],
@@ -87,6 +135,7 @@
 
       .row {
         display: flex;
+        align-items: center;
         gap: 6px;
       }
       .row input {
@@ -116,6 +165,9 @@
         height: 26px;
         padding: 0 8px;
         font-size: 12px;
+      }
+      .host-row button.link {
+        padding: 0 4px;
       }
       .host-name {
         flex: 0 0 38%;
@@ -269,27 +321,39 @@
       <div class="head-main">
         <span class="project-name" id="project-name">读取工作区…</span>
         <span class="branch" id="project-branch" hidden></span>
+        <span class="badge" id="config-badge" hidden></span>
       </div>
       <div class="head-sub" id="project-meta"></div>
-      <div class="head-hint" id="binary-info"></div>
+      <div class="head-hint warn" id="binary-info" hidden></div>
     </div>
 
     <div class="group">
-      <div class="group-title">部署配置</div>
-      <select id="config"></select>
+      <div class="log-head">
+        <div class="group-title">部署配置</div>
+        <button id="refresh" class="link" type="button">刷新</button>
+      </div>
+      <select id="config" hidden></select>
+      <div id="config-empty" class="empty-card" hidden>
+        <div class="empty-title" id="config-empty-title"></div>
+        <div class="empty-hint" id="config-empty-hint"></div>
+        <div class="empty-actions">
+          <button id="config-empty-refresh" type="button">重新检测</button>
+        </div>
+      </div>
     </div>
 
-    <div class="group">
+    <div class="group" id="password-group" hidden>
       <div class="group-title">SSH 密码</div>
       <div class="row">
         <input id="password" type="password" placeholder="所有主机通用密码（可选）" />
         <button id="save-password" type="button">保存</button>
+        <button id="clear-password" class="link" type="button" hidden>清除</button>
       </div>
       <div class="group-hint">保存在本机加密存储，部署时自动使用；单台主机可在下方单独设置</div>
       <div id="host-passwords" class="host-list"></div>
     </div>
 
-    <div class="group">
+    <div class="group" id="targets-group" hidden>
       <div class="group-title">目标与选项</div>
       <input id="targets" type="text" placeholder="标签 / 主机名 / IP，留空表示全部主机" />
       <div class="options">
@@ -299,7 +363,7 @@
       </div>
     </div>
 
-    <div class="actions">
+    <div class="actions" id="actions" hidden>
       <button id="plan">查看计划</button>
       <button id="status">查看状态</button>
       <button id="deploy" class="primary">部署</button>
@@ -309,7 +373,7 @@
 
     <div class="status" id="status-line"></div>
 
-    <div class="group">
+    <div class="group" id="log-group" hidden>
       <div class="log-head">
         <span class="group-title">日志</span>
         <div class="log-tools">
@@ -323,7 +387,7 @@
     <script>
       'use strict'
       // 面板与 worker 的协议：plugin.request 发命令，orca.plugin.on 收日志与完成事件
-      var state = { workspaceId: null, runId: 0, running: false }
+      var state = { workspaceId: null, runId: 0, running: false, targetsReady: false }
       var logEl = document.getElementById('log')
       var statusEl = document.getElementById('status-line')
       var buttons = ['plan', 'status', 'deploy', 'rollback'].map(function (id) {
@@ -368,6 +432,54 @@
         return code + ((error && error.message) || String(error))
       }
 
+      function binaryTip(binary) {
+        if (!binary || !binary.available) {
+          return ''
+        }
+        if (binary.source === 'bundled') {
+          return '插件内置版本'
+        }
+        if (binary.source === 'path') {
+          return 'PATH 中的 ' + binary.command
+        }
+        return binary.command
+      }
+
+      // 统一状态：ready 正常；missing 缺少 deploy.yaml；error 配置或主机读取失败
+      function setPanelState(mode, detail) {
+        var ready = mode === 'ready'
+        var badge = document.getElementById('config-badge')
+        var configSelect = document.getElementById('config')
+        var emptyCard = document.getElementById('config-empty')
+        var emptyTitle = document.getElementById('config-empty-title')
+        var emptyHint = document.getElementById('config-empty-hint')
+        ;['password-group', 'targets-group', 'actions', 'log-group'].forEach(function (id) {
+          document.getElementById(id).hidden = !ready
+        })
+        if (ready) {
+          badge.hidden = true
+          emptyCard.hidden = true
+          configSelect.hidden = configSelect.options.length === 0
+          return
+        }
+        badge.hidden = false
+        if (mode === 'missing') {
+          badge.className = 'badge warn'
+          badge.textContent = '缺少配置'
+          configSelect.hidden = true
+          emptyTitle.textContent = '未找到 deploy.yaml'
+          emptyHint.textContent =
+            '在项目根目录执行 deploykit init 生成模板，或在插件设置中指定「默认部署配置」，然后点「重新检测」。'
+        } else {
+          badge.className = 'badge error'
+          badge.textContent = '配置读取失败'
+          configSelect.hidden = configSelect.options.length === 0
+          emptyTitle.textContent = '配置读取失败'
+          emptyHint.textContent = detail || '请检查 deploy.yaml 格式、必填项与 deploykit 可执行文件后重试。'
+        }
+        emptyCard.hidden = false
+      }
+
       function loadInfo() {
         return orca.plugin
           .request('deploykit.info', { workspaceId: state.workspaceId })
@@ -378,56 +490,72 @@
             branchEl.hidden = !info.workspace.branch
             branchEl.textContent = info.workspace.branch || ''
 
-            var meta = info.workspace.path
-            if (!info.hasConfig) {
-              meta += ' · 缺少 deploy.yaml'
-            }
-            document.getElementById('project-meta').textContent = meta
+            var metaEl = document.getElementById('project-meta')
+            metaEl.textContent = info.workspace.path
+            metaEl.title = info.binary.available
+              ? '工作区路径: ' + info.workspace.path + '\n工具: ' + binaryTip(info.binary)
+              : '工作区路径: ' + info.workspace.path
 
             var binaryEl = document.getElementById('binary-info')
             if (info.binary.available) {
-              binaryEl.className = 'head-hint'
-              if (info.binary.source === 'bundled') {
-                binaryEl.textContent = 'deploykit: 插件内置版本'
-              } else if (info.binary.source === 'path') {
-                binaryEl.textContent = 'deploykit: PATH 中的 ' + info.binary.command
-              } else {
-                binaryEl.textContent = 'deploykit: ' + info.binary.command
-              }
+              // 正常时收起工具路径，悬停工作区路径时再显示来源
+              binaryEl.hidden = true
+              binaryEl.textContent = ''
             } else {
               // 提前暴露问题，避免点部署才发现找不到可执行文件
+              binaryEl.hidden = false
               binaryEl.className = 'head-hint warn'
               binaryEl.textContent = '未找到 deploykit：请装进 PATH，或在插件设置里填写可执行文件路径'
             }
 
-            document.getElementById('password').placeholder = info.hasPassword
+            var passwordInput = document.getElementById('password')
+            var clearPasswordBtn = document.getElementById('clear-password')
+            passwordInput.placeholder = info.hasPassword
               ? '通用密码已保存，留空即用'
               : '所有主机通用密码（可选）'
+            clearPasswordBtn.hidden = !info.hasPassword
+
+            // 插件设置里的默认部署目标预填到输入框，面板留空才表示明确部署全部主机
+            if (!state.targetsReady) {
+              document.getElementById('targets').value =
+                typeof info.defaultTargets === 'string' ? info.defaultTargets : ''
+              state.targetsReady = true
+            }
+
             fillConfigs(info)
-            loadHosts()
+            if (!info.hasConfig) {
+              setPanelState('missing')
+            }
+            return info
           })
           .catch(function (error) {
             document.getElementById('project-name').textContent = '无法读取工作区'
+            statusEl.className = 'status error'
             statusEl.textContent = errorText(error)
+            setPanelState('error', errorText(error))
+            return null
           })
       }
 
       // 刷新只更新面板缓存（配置列表、密码状态）；deploy.yaml 内容每次操作都会重新读取
       function refresh() {
         var current = document.getElementById('config').value
-        return loadInfo().then(function () {
-          var select = document.getElementById('config')
-          if (!current) {
+        return loadInfo().then(function (info) {
+          if (!info || !info.hasConfig) {
             return
           }
-          // 保留下拉里已有的选择，避免刷新把用户选的模块重置
-          Array.prototype.some.call(select.options, function (option) {
-            if (option.value === current) {
-              select.value = current
-              return true
-            }
-            return false
-          })
+          var select = document.getElementById('config')
+          if (current) {
+            // 保留下拉里已有的选择，避免刷新把用户选的模块重置
+            Array.prototype.some.call(select.options, function (option) {
+              if (option.value === current) {
+                select.value = current
+                return true
+              }
+              return false
+            })
+          }
+          return loadHosts()
         })
       }
 
@@ -465,10 +593,15 @@
             configPath: document.getElementById('config').value
           })
           .then(function (result) {
+            if (result && result.error) {
+              setPanelState('error', result.error)
+              return
+            }
+            setPanelState('ready')
             renderHosts(Array.isArray(result.hosts) ? result.hosts : [])
           })
-          .catch(function () {
-            renderHosts([])
+          .catch(function (error) {
+            setPanelState('error', errorText(error))
           })
       }
 
@@ -478,7 +611,7 @@
         if (hosts.length === 0) {
           var empty = document.createElement('div')
           empty.className = 'host-empty'
-          empty.textContent = '未读到主机（检查 deploy.yaml 是否存在）'
+          empty.textContent = '未获取到主机列表（旧版 deploykit 可能不支持 targets 命令）'
           box.appendChild(empty)
           return
         }
@@ -498,27 +631,58 @@
           var button = document.createElement('button')
           button.type = 'button'
           button.textContent = '保存'
+
+          var clearButton = document.createElement('button')
+          clearButton.type = 'button'
+          clearButton.className = 'link'
+          clearButton.textContent = '清除'
+          clearButton.hidden = !host.hasPassword
+
           button.addEventListener('click', function () {
-            saveHostPassword(host.name, input)
+            saveHostPassword(host.name, input, clearButton)
+          })
+          clearButton.addEventListener('click', function () {
+            clearHostPassword(host.name, input, clearButton)
           })
 
           row.appendChild(label)
           row.appendChild(input)
           row.appendChild(button)
+          row.appendChild(clearButton)
           box.appendChild(row)
         })
       }
 
-      function saveHostPassword(host, input) {
+      function saveHostPassword(host, input, clearButton) {
+        // 空输入不提交删除，避免误触「保存」清掉已有密码
+        if (input.value.trim() === '') {
+          statusEl.textContent = host + '：请输入新密码（清除请点「清除」）'
+          return
+        }
         orca.plugin
           .request('deploykit.savePassword', { host: host, password: input.value })
-          .then(function (result) {
+          .then(function () {
             input.value = ''
-            input.placeholder = result.saved ? '已保存，留空即用' : '未设置'
-            statusEl.textContent = result.saved ? host + ' 的密码已保存' : host + ' 的密码已清除'
+            input.placeholder = '已保存，留空即用'
+            clearButton.hidden = false
+            statusEl.textContent = host + ' 的密码已保存'
           })
           .catch(function (error) {
             statusEl.textContent = '保存失败：' + errorText(error)
+          })
+      }
+
+      function clearHostPassword(host, input, clearButton) {
+        orca.plugin
+          .request('deploykit.savePassword', { host: host, password: '' })
+          .then(function () {
+            input.value = ''
+            input.placeholder = '未设置'
+            clearButton.hidden = true
+            statusEl.textContent = host + ' 的密码已清除'
+          })
+          .catch(function (error) {
+            statusEl.textContent = '清除失败：' + errorText(error)
           })
       }
 
@@ -601,6 +765,12 @@
       document.getElementById('config').addEventListener('change', function () {
         loadHosts()
       })
+      document.getElementById('refresh').addEventListener('click', function () {
+        refresh()
+      })
+      document.getElementById('config-empty-refresh').addEventListener('click', function () {
+        refresh()
+      })
       document.getElementById('plan').addEventListener('click', function () {
         run('plan')
       })
@@ -631,15 +801,35 @@
       })
       document.getElementById('save-password').addEventListener('click', function () {
         var input = document.getElementById('password')
+        // 空输入不提交删除，避免误触「保存」清掉已有密码
+        if (input.value.trim() === '') {
+          statusEl.textContent = '请输入要保存的密码（清除请点「清除」）'
+          return
+        }
         orca.plugin
           .request('deploykit.savePassword', { password: input.value })
-          .then(function (result) {
+          .then(function () {
             input.value = ''
-            input.placeholder = result.saved ? '已保存，留空即用' : '留空使用环境变量或私钥'
-            statusEl.textContent = result.saved ? '密码已保存，部署时自动使用' : '已清除保存的密码'
+            input.placeholder = '通用密码已保存，留空即用'
+            document.getElementById('clear-password').hidden = false
+            statusEl.textContent = '密码已保存，部署时自动使用'
           })
           .catch(function (error) {
             statusEl.textContent = '保存密码失败：' + errorText(error)
+          })
+      })
+      document.getElementById('clear-password').addEventListener('click', function () {
+        var input = document.getElementById('password')
+        orca.plugin
+          .request('deploykit.savePassword', { password: '' })
+          .then(function () {
+            input.value = ''
+            input.placeholder = '所有主机通用密码（可选）'
+            document.getElementById('clear-password').hidden = true
+            statusEl.textContent = '已清除保存的通用密码'
+          })
+          .catch(function (error) {
+            statusEl.textContent = '清除密码失败：' + errorText(error)
           })
       })
       // 沙箱 iframe 里 window.confirm 可能被禁用，改成「再点一次确认」
@@ -663,7 +853,14 @@
         }, 3000)
       })
 
-      loadInfo().then(restore)
+      loadInfo()
+        .then(function (info) {
+          if (info && info.hasConfig) {
+            return loadHosts()
+          }
+          return null
+        })
+        .then(restore)
     </script>
   </body>
 </html>

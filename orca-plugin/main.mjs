@@ -53,11 +53,13 @@ export default async function activate(orca) {
     const projectName = typeof workspace.project === 'string' && workspace.project !== ''
       ? workspace.project
       : basename(workspace.path)
+    const defaultTargets = await orca.settings.get('targets')
     return {
       workspace: { id: workspace.id, name: projectName, branch: workspace.branch, path: workspace.path },
       binary,
       configs,
       configPath,
+      defaultTargets: typeof defaultTargets === 'string' ? defaultTargets : '',
       hasConfig: existsSync(configPath),
       hasPassword: (await loadPassword(orca, null)) !== '',
       running: state.running
@@ -77,15 +79,15 @@ export default async function activate(orca) {
     return { saved: true }
   })
 
-  // 主机清单来自 deploykit targets --json，供面板逐台保存密码
+  // 主机清单来自 deploykit targets --json，供面板逐台保存密码；error 带回配置/主机读取失败原因
   orca.panels.handle('deploykit.hosts', async (input) => {
     const workspace = await resolveWorkspace(orca, input)
     const binary = await resolveBinary(orca, workspace)
     const configs = scanConfigs(workspace.path)
     const configPath = await resolveConfigPath(orca, workspace, input?.configPath, configs)
-    const hosts = await listHosts(binary, configPath, workspace.path)
+    const listing = await listHosts(binary, configPath, workspace.path)
     const rows = []
-    for (const host of hosts) {
+    for (const host of listing.hosts) {
       rows.push({
         name: host.name,
         ip: host.ip,
@@ -95,7 +97,7 @@ export default async function activate(orca) {
         hasPassword: (await hostPassword(orca, host.name)) !== ''
       })
     }
-    return { hosts: rows }
+    return { hosts: rows, error: listing.error }
   })
 
   orca.panels.handle('deploykit.run', async (input) => startRun(orca, input))
@@ -131,7 +133,8 @@ async function startRun(orca, input) {
   const command = normalizeCommand(input?.command)
   const workspace = await resolveWorkspace(orca, input)
   const binary = await resolveBinary(orca, workspace)
-  const targets = parseTargets(input?.targets ?? (await orca.settings.get('targets')))
+  // 面板会传 targets 字符串（面板已预填插件设置里的默认目标）；命令入口未传时回退设置
+  const targets = resolveRunTargets(input?.targets, await orca.settings.get('targets'))
   const configs = scanConfigs(workspace.path)
   const configPath = await resolveConfigPath(orca, workspace, input?.configPath, configs)
   if (!existsSync(configPath)) {
@@ -170,7 +173,13 @@ async function startRun(orca, input) {
 
   let child
   try {
-    child = spawn(binary.command, args, { cwd: workspace.path, windowsHide: true, env })
+    child = spawn(binary.command, args, {
+      cwd: workspace.path,
+      windowsHide: true,
+      env,
+      // 非 Windows 让子进程自成进程组，取消时才能整组终止 mvn 等孙进程
+      detached: process.platform !== 'win32'
+    })
   } catch (error) {
     finish(orca, batch, runId, 1, `${binaryLabel(binary)} 启动失败: ${error.message}`)
     throw error
@@ -410,21 +419,27 @@ async function hostPassword(orca, hostName) {
   }
 }
 
-/** 读取 deploykit targets --json；失败返回空数组，旧版 CLI 没有该命令时也能正常部署。 */
+/** 读取 deploykit targets --json；返回主机列表与错误信息，旧版 CLI 没有该命令时按空列表处理。 */
 async function listHosts(binary, configPath, cwd) {
   try {
     const output = await runCapture(binary.command, ['targets', '--json', '--file', configPath], cwd)
     const parsed = JSON.parse(output)
-    return Array.isArray(parsed.hosts) ? parsed.hosts : []
-  } catch {
-    return []
+    return { hosts: Array.isArray(parsed.hosts) ? parsed.hosts : [], error: '' }
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error)
+    // 旧版 CLI 没有 targets 命令时保持可用，避免面板整体不可用
+    if (message.includes('未知命令: targets')) {
+      return { hosts: [], error: '' }
+    }
+    return { hosts: [], error: message || '读取配置失败' }
   }
 }
 
 /** 收集与本次目标匹配、且已保存密码的主机，转成 DEPLOYKIT_PASSWORD_<主机名大写>。 */
 async function collectHostPasswords(orca, binary, configPath, cwd, targets) {
   const env = {}
-  for (const host of matchTargets(await listHosts(binary, configPath, cwd), targets)) {
+  const listing = await listHosts(binary, configPath, cwd)
+  for (const host of matchTargets(listing.hosts, targets)) {
     const password = await hostPassword(orca, host.name)
     if (password !== '') {
       env[`DEPLOYKIT_PASSWORD_${envSuffix(host.name)}`] = password
@@ -434,7 +449,7 @@ async function collectHostPasswords(orca, binary, configPath, cwd, targets) {
 }
 
 /** 与 deploykit 的 SelectHosts 一致：目标为空表示全部，否则匹配 name/ip/tags。 */
-function matchTargets(hosts, targets) {
+export function matchTargets(hosts, targets) {
   if (!Array.isArray(targets) || targets.length === 0) {
     return hosts
   }
@@ -443,7 +458,7 @@ function matchTargets(hosts, targets) {
 }
 
 /** 主机名转环境变量后缀：大写，非字母数字变下划线（与 deploykit 一致）。 */
-function envSuffix(hostName) {
+export function envSuffix(hostName) {
   return String(hostName).toUpperCase().replace(/[^A-Z0-9]/g, '_')
 }
 
@@ -519,7 +534,7 @@ function scanConfigs(workspacePath) {
   return found
 }
 
-function buildArgs(command, targets, input) {
+export function buildArgs(command, targets, input) {
   const args = command === 'plan' ? ['up'] : [command]
   args.push(...targets)
   if (targets.length === 0) {
@@ -543,16 +558,28 @@ function buildArgs(command, targets, input) {
   return args
 }
 
-/** Windows 下只杀直接子进程会留下 mvn 等孙进程，用 taskkill /T 整树终止。 */
+/** Windows 下只杀直接子进程会留下 mvn 等孙进程，用 taskkill /T 整树终止；Unix 用进程组终止。 */
 function killProcessTree(child) {
   if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+    killer.on('error', () => {
+      try {
+        child.kill()
+      } catch {
+        // 进程可能已经退出
+      }
+    })
     return
   }
   try {
-    child.kill('SIGTERM')
+    // detached 启动的进程是进程组组长，负 pid 可整组发送信号
+    process.kill(-child.pid, 'SIGTERM')
   } catch {
-    // 进程可能已经退出
+    try {
+      child.kill('SIGTERM')
+    } catch {
+      // 进程可能已经退出
+    }
   }
 }
 
@@ -564,8 +591,14 @@ function normalizeCommand(value) {
   return command
 }
 
+/** 解析本次部署目标：面板传空串表示用户明确选择全部主机，只有命令入口未传时才回退插件设置。 */
+export function resolveRunTargets(inputTargets, settingsTargets) {
+  const raw = inputTargets === undefined || inputTargets === null ? settingsTargets : inputTargets
+  return parseTargets(raw)
+}
+
 /** 目标可以每行一个，也允许逗号分隔；顺带去掉空项和重复。 */
-function parseTargets(value) {
+export function parseTargets(value) {
   if (typeof value !== 'string' || value.trim() === '') {
     return []
   }

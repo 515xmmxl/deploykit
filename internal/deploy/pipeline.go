@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,6 +17,19 @@ import (
 	"github.com/515xmmxl/deploykit/internal/config"
 	"github.com/515xmmxl/deploykit/internal/sshx"
 )
+
+// remoteClient 抽象远端操作，单测可替换为假实现，避免依赖真实 SSH 主机。
+type remoteClient interface {
+	Run(cmd string, out io.Writer) error
+	RunOutput(cmd string) (string, error)
+	Upload(localPath, remotePath string, onProgress func(written, total int64)) (int64, error)
+	Close()
+}
+
+// dialHost 默认连接真实 SSH；单测中可替换为假实现。
+var dialHost = func(h config.Host) (remoteClient, error) {
+	return sshx.Dial(h)
+}
 
 // Options 部署/回滚/查询的公共参数。
 type Options struct {
@@ -105,7 +120,7 @@ func Up(opts Options) error {
 func Hosts(opts Options) error {
 	return runOnHosts(opts, func(h config.Host, logf func(string, ...any)) error {
 		start := time.Now()
-		client, err := sshx.Dial(h)
+		client, err := dialHost(h)
 		if err != nil {
 			return err
 		}
@@ -124,7 +139,7 @@ func Rollback(opts Options) error {
 	cfg := opts.Config
 	base := filepath.Base(cfg.Build.Artifact)
 	return runOnHosts(opts, func(h config.Host, logf func(string, ...any)) error {
-		client, err := sshx.Dial(h)
+		client, err := dialHost(h)
 		if err != nil {
 			return err
 		}
@@ -132,19 +147,28 @@ func Rollback(opts Options) error {
 
 		dir := strings.TrimRight(cfg.Remote.Dir, "/")
 		backups := dir + "/.deploykit/backups"
-		out, _ := client.RunOutput(fmt.Sprintf("ls -1t %s 2>/dev/null | head -n 1", shQuote(backups)))
+		// 只选包含实际产物的备份，避免历史遗留的空目录被当成最新备份
+		out, _ := client.RunOutput(latestBackupCommand(backups, base))
 		latest := strings.TrimSpace(out)
 		if latest == "" {
 			return fmt.Errorf("没有可回滚的备份")
 		}
-		if err := restoreAndRestart(client, dir, backups+"/"+latest, base, cfg, logf); err != nil {
+		backupDir := path.Dir(latest)
+		if err := restoreAndRestart(client, dir, backupDir, base, cfg, logf); err != nil {
 			return err
 		}
 		// 消费掉本次备份，连续回滚可继续回退到更早版本
-		client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(backups+"/"+latest)))
+		if out, err := client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(backupDir))); err != nil {
+			logf("清理已回滚备份失败（已忽略）: %v %s", err, strings.TrimSpace(out))
+		}
 		logf("回滚完成")
 		return nil
 	})
+}
+
+// latestBackupCommand 按修改时间找最新的、确实包含产物的备份文件。
+func latestBackupCommand(backups, base string) string {
+	return fmt.Sprintf("ls -1t %s/*/%s 2>/dev/null | head -n 1", shQuote(backups), shQuote(base))
 }
 
 // Status 查看各主机上的产物信息、进程与最近备份。
@@ -152,16 +176,14 @@ func Status(opts Options) error {
 	cfg := opts.Config
 	base := filepath.Base(cfg.Build.Artifact)
 	return runOnHosts(opts, func(h config.Host, logf func(string, ...any)) error {
-		client, err := sshx.Dial(h)
+		client, err := dialHost(h)
 		if err != nil {
 			return err
 		}
 		defer client.Close()
 
 		dir := strings.TrimRight(cfg.Remote.Dir, "/")
-		cmd := fmt.Sprintf("ls -l %s 2>/dev/null; echo '--- 进程 ---'; pgrep -af %s | head -n 3; echo '--- 最近备份 ---'; ls -1t %s/.deploykit/backups 2>/dev/null | head -n 3",
-			shQuote(dir+"/"+base), shQuote(base), shQuote(dir))
-		out, _ := client.RunOutput(cmd)
+		out, _ := client.RunOutput(statusCommand(dir, base))
 		for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
 			if strings.TrimSpace(line) != "" {
 				logf("%s", line)
@@ -171,10 +193,17 @@ func Status(opts Options) error {
 	})
 }
 
+// statusCommand 组装只读查询命令；过滤掉承载该命令的远端 shell 自身。
+func statusCommand(dir, base string) string {
+	pattern := shQuote(regexp.QuoteMeta(base))
+	return fmt.Sprintf("ls -l %s 2>/dev/null; echo '--- 进程 ---'; pgrep -af %s | awk -v pid=$$ '$1 != pid' | head -n 3; echo '--- 最近备份 ---'; ls -1t %s 2>/dev/null | head -n 3",
+		shQuote(dir+"/"+base), pattern, shQuote(dir+"/.deploykit/backups"))
+}
+
 func deployOneHost(opts Options, h config.Host, base, ts string, logf func(string, ...any)) error {
 	cfg := opts.Config
 	logf("连接 %s@%s:%d", h.User, h.IP, h.Port)
-	client, err := sshx.Dial(h)
+	client, err := dialHost(h)
 	if err != nil {
 		return err
 	}
@@ -184,36 +213,51 @@ func deployOneHost(opts Options, h config.Host, base, ts string, logf func(strin
 	tmpDir := dir + "/.deploykit/tmp/" + ts
 	backupDir := dir + "/.deploykit/backups/" + ts
 	backedUp := false
+	replaced := false
 
 	// 跳过上传：不建临时目录、不备份，直接用远端现有包重启，适合只改配置或脚本的场景
 	if opts.SkipUpload {
 		logf("跳过上传，直接使用远端现有包 %s", dir+"/"+base)
 	} else {
-		if out, err := client.RunOutput(fmt.Sprintf("mkdir -p %s %s", shQuote(tmpDir), shQuote(backupDir))); err != nil {
+		if out, err := client.RunOutput(fmt.Sprintf("mkdir -p %s", shQuote(tmpDir))); err != nil {
 			return fmt.Errorf("创建远端目录失败: %w (%s)", err, strings.TrimSpace(out))
 		}
 		// 无论成功失败都清掉本次临时目录，避免残留占用远端磁盘
 		defer client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
+		// 替换线上包前失败时删掉本次备份目录，避免残留空目录污染 rollback
+		defer func() {
+			if backedUp && !replaced {
+				client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(backupDir)))
+			}
+		}()
 
-		// 旧产物存在则先备份，供 rollback 与 --auto-rollback 使用
+		// 旧产物存在才创建备份目录并复制，没有旧版本时不留下空目录
 		if _, err := client.RunOutput(fmt.Sprintf("test -f %s", shQuote(dir+"/"+base))); err == nil {
-			if out, err := client.RunOutput(fmt.Sprintf("cp -a %s %s", shQuote(dir+"/"+base), shQuote(backupDir+"/"+base))); err != nil {
+			backupCmd := fmt.Sprintf("mkdir -p %s && cp -a %s %s",
+				shQuote(backupDir), shQuote(dir+"/"+base), shQuote(backupDir+"/"+base))
+			if out, err := client.RunOutput(backupCmd); err != nil {
+				client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(backupDir)))
 				return fmt.Errorf("备份旧版本失败: %w (%s)", err, strings.TrimSpace(out))
 			}
 			backedUp = true
 			logf("已备份旧版本 -> %s", backupDir)
 		}
 
-		// 先传到临时目录再 mv 替换，避免上传中断把线上包写坏
+		// 先传到临时目录，停服后再 mv 替换，避免上传中断或覆盖运行中的产物
 		logf("上传 %s -> %s", opts.ArtifactPath, dir+"/"+base)
 		if _, err := client.Upload(opts.ArtifactPath, tmpDir+"/"+base, func(written, total int64) {
 			logf("上传进度 %d%% (%s/%s)", written*100/total, formatBytes(written), formatBytes(total))
 		}); err != nil {
 			return fmt.Errorf("上传失败: %w", err)
 		}
+
+		if err := runRemote(client, dir, cfg.Remote.Stop, logf, true); err != nil {
+			return err
+		}
 		if out, err := client.RunOutput(fmt.Sprintf("mv -f %s %s", shQuote(tmpDir+"/"+base), shQuote(dir+"/"+base))); err != nil {
 			return fmt.Errorf("替换产物失败: %w (%s)", err, strings.TrimSpace(out))
 		}
+		replaced = true
 		logf("已上传并替换 %s", dir+"/"+base)
 	}
 
@@ -232,8 +276,10 @@ func deployOneHost(opts Options, h config.Host, base, ts string, logf func(strin
 		return fmt.Errorf("%w（已自动回滚到旧版本）", cause)
 	}
 
-	if err := runRemote(client, dir, cfg.Remote.Stop, logf, true); err != nil {
-		return fail(err)
+	if opts.SkipUpload {
+		if err := runRemote(client, dir, cfg.Remote.Stop, logf, true); err != nil {
+			return fail(err)
+		}
 	}
 	if err := runRemote(client, dir, cfg.Remote.Start, logf, false); err != nil {
 		return fail(err)
@@ -246,16 +292,27 @@ func deployOneHost(opts Options, h config.Host, base, ts string, logf func(strin
 	return nil
 }
 
-// restoreAndRestart 用指定备份目录里的产物覆盖线上包，再停服/启服/健康检查；
+// restoreAndRestart 用指定备份目录里的产物原子恢复线上包，再停服/启服/健康检查；
 // rollback 与 up --auto-rollback 共用这条恢复路径。
-func restoreAndRestart(client *sshx.Client, dir, backupDir, base string, cfg *config.Config, logf func(string, ...any)) error {
-	if out, err := client.RunOutput(fmt.Sprintf("cp -a %s %s", shQuote(backupDir+"/"+base), shQuote(dir+"/"+base))); err != nil {
+func restoreAndRestart(client remoteClient, dir, backupDir, base string, cfg *config.Config, logf func(string, ...any)) error {
+	// 先把备份复制到临时目录，再停服并原子 mv 替换，避免中断留下半截产物
+	tmpDir := fmt.Sprintf("%s/.deploykit/tmp/restore-%d", dir, time.Now().UnixNano())
+	stageCmd := fmt.Sprintf("mkdir -p %s && cp -a %s %s",
+		shQuote(tmpDir), shQuote(backupDir+"/"+base), shQuote(tmpDir+"/"+base))
+	if out, err := client.RunOutput(stageCmd); err != nil {
+		client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
 		return fmt.Errorf("恢复备份失败: %w (%s)", err, strings.TrimSpace(out))
 	}
-	logf("已恢复备份 %s", filepath.Base(backupDir))
 	if err := runRemote(client, dir, cfg.Remote.Stop, logf, true); err != nil {
+		client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
 		return err
 	}
+	if out, err := client.RunOutput(fmt.Sprintf("mv -f %s %s", shQuote(tmpDir+"/"+base), shQuote(dir+"/"+base))); err != nil {
+		client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
+		return fmt.Errorf("替换产物失败: %w (%s)", err, strings.TrimSpace(out))
+	}
+	client.RunOutput(fmt.Sprintf("rm -rf %s", shQuote(tmpDir)))
+	logf("已恢复备份 %s", path.Base(backupDir))
 	if err := runRemote(client, dir, cfg.Remote.Start, logf, false); err != nil {
 		return err
 	}
@@ -293,12 +350,14 @@ func runOnHosts(opts Options, fn func(h config.Host, logf func(string, ...any)) 
 	return nil
 }
 
-func runRemote(client *sshx.Client, dir, cmd string, logf func(string, ...any), tolerateFail bool) error {
+func runRemote(client remoteClient, dir, cmd string, logf func(string, ...any), tolerateFail bool) error {
 	if cmd == "" {
 		return nil
 	}
 	logf("执行: %s", cmd)
-	err := client.Run(fmt.Sprintf("cd %s && %s", shQuote(dir), cmd), &logWriter{logf: logf})
+	w := &logWriter{logf: logf}
+	err := client.Run(fmt.Sprintf("cd %s && %s", shQuote(dir), cmd), w)
+	w.Flush()
 	if err != nil {
 		if tolerateFail {
 			// 停服脚本在进程未运行时返回非零是常见情况，不阻断部署
@@ -310,7 +369,7 @@ func runRemote(client *sshx.Client, dir, cmd string, logf func(string, ...any), 
 	return nil
 }
 
-func healthCheck(client *sshx.Client, hc config.HealthCheck, logf func(string, ...any)) error {
+func healthCheck(client remoteClient, hc config.HealthCheck, logf func(string, ...any)) error {
 	if hc.Command == "" {
 		return nil
 	}
@@ -338,7 +397,7 @@ func healthCheck(client *sshx.Client, hc config.HealthCheck, logf func(string, .
 	return fmt.Errorf("健康检查失败: %s", lastOut)
 }
 
-func pruneBackups(client *sshx.Client, dir string, keep int, logf func(string, ...any)) {
+func pruneBackups(client remoteClient, dir string, keep int, logf func(string, ...any)) {
 	if keep <= 0 {
 		return
 	}
@@ -403,4 +462,16 @@ func (w *logWriter) Write(p []byte) (int, error) {
 		w.buf = w.buf[i+1:]
 	}
 	return len(p), nil
+}
+
+// Flush 输出末尾没有换行的残留内容，命令结束时调用，避免丢失最后一行日志。
+func (w *logWriter) Flush() {
+	if len(w.buf) == 0 {
+		return
+	}
+	line := strings.TrimRight(string(w.buf), "\r")
+	w.buf = nil
+	if line != "" {
+		w.logf("%s", line)
+	}
 }

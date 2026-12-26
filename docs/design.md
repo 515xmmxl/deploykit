@@ -138,17 +138,18 @@ deploykit version
 2. **并发**：对每台目标主机起一个 goroutine（`runOnHosts`），日志加 `[主机名]` 前缀并用互斥锁保证整行输出，最后汇总失败主机。
 3. **单机流程**（`deployOneHost`）：
    - 连接 SSH + SFTP；
-   - `mkdir -p <dir>/.deploykit/tmp/<ts> <dir>/.deploykit/backups/<ts>`（`ts` 格式 `20060102-150405`）；
-   - 若 `<dir>/<artifactBase>` 存在，`cp -a` 备份到 `backups/<ts>/`；
-   - SFTP 上传产物到 `tmp/<ts>/<base>`（每 10% 打印一次字节进度），再 `mv -f` 原子替换到 `<dir>/<base>`（避免上传中断把线上包写坏）；
+   - `mkdir -p <dir>/.deploykit/tmp/<ts>`（`ts` 格式 `20060102-150405`）；
+   - 若 `<dir>/<artifactBase>` 存在，才创建 `backups/<ts>/` 并 `cp -a` 备份旧包（没有旧版本时不留空目录；替换线上包前失败会删掉本次备份目录）；
+   - SFTP 上传产物到 `tmp/<ts>/<base>`（每 10% 打印一次字节进度）；
    - 执行 `remote.stop`（失败只告警不阻断，停服脚本在进程未运行时返回非零很常见）；
+   - `mv -f` 原子替换到 `<dir>/<base>`（停服后替换，避免覆盖运行中产物；上传中断不会写坏线上包）；
    - 执行 `remote.start`（失败即本机部署失败）；
    - 健康检查：重试 `retries` 次，间隔 `interval`，全部失败则本次部署失败；
    - `--auto-rollback`：`start` 或健康检查失败且本次有旧版本备份时，自动恢复该备份并重新停服/启服/健康检查，最终仍返回失败（错误信息注明已自动回滚）；无旧备份时错误信息注明无法自动回滚；
    - 清理旧备份：`ls -1t backups | tail -n +<keep+1>` 删除，保留最新 `keepReleases` 份；
    - 删除本次 `tmp/<ts>`（`defer`，失败也会清理）。
-4. **回滚**（`Rollback`）：取 `backups` 下最新一份 → `cp -a` 恢复 → 停服/启服/健康检查 → 删除这份已消费的备份（连续回滚会继续回退到更早版本）。
-5. **状态**（`Status`）：`ls -l <dir>/<base>`、`pgrep -af <base> | head -n 3`、最近 3 份备份名。
+4. **回滚**（`Rollback`）：在 `backups/*/<base>` 里取最新的实际备份文件 → 先复制到临时目录，停服后 `mv` 原子恢复 → 启服/健康检查 → 删除这份已消费的备份（连续回滚会继续回退到更早版本）。
+5. **状态**（`Status`）：`ls -l <dir>/<base>`、`pgrep -af <base>`（排除承载命令的远端 shell 自身）`| head -n 3`、最近 3 份备份名。
 6. **dry-run**：只打印每台主机的目标地址、上传路径、备份路径、停服/启服/健康检查命令，不连接主机、不构建。
 
 所有远端路径和参数用 `shQuote`（单引号包裹并转义 `'`）拼接，避免空格/特殊字符被 shell 解释。

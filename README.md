@@ -126,6 +126,7 @@ deploykit up <tag|主机名|IP>... [--dry-run] [--skip-build] [--skip-upload] [-
 deploykit rollback <tag|主机名|IP>... [--all]
 deploykit status <tag|主机名|IP>... [--all]
 deploykit hosts
+deploykit targets [--json]
 deploykit mcp [--workdir 目录]
 deploykit install [--dry-run]
 deploykit version

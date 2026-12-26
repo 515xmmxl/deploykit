@@ -45,21 +45,21 @@
       {
         "key": "binaryPath",
         "title": "deploykit 可执行文件",
-        "description": "deploykit.exe 的完整路径；留空则先找工作区下的 deploykit.exe，再找 PATH 中的 deploykit",
+        "description": "deploykit.exe 的完整路径；留空则依次查找插件内置 bin/、工作区、常见安装目录与 PATH 中的 deploykit",
         "type": "string",
         "default": ""
       },
       {
         "key": "configPath",
         "title": "默认部署配置",
-        "description": "相对工作区根的 deploy.yaml 路径，作为面板下拉的默认选中项；留空则自动识别（根目录或唯一子目录）",
+        "description": "相对工作区根的 deploy.yaml 路径，作为面板下拉的默认选中项；留空则自动识别（根目录优先，多份时取按目录名排序的第一个）",
         "type": "string",
         "default": ""
       },
       {
         "key": "targets",
         "title": "默认部署目标",
-        "description": "标签、主机名或 IP，每行一个；留空表示 deploy.yaml 里的全部主机",
+        "description": "标签、主机名或 IP，每行一个；会预填到面板目标输入框，面板清空表示 deploy.yaml 里的全部主机",
         "type": "string",
         "multiline": true,
         "default": ""

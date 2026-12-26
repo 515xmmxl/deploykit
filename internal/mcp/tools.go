@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/515xmmxl/deploykit/internal/config"
 	"github.com/515xmmxl/deploykit/internal/deploy"
@@ -163,13 +164,21 @@ func boolArg(v any) bool {
 	return b
 }
 
-// truncate 超长时保留首尾各一半，中间标注省略字节数。
+// truncate 超长时保留首尾各一半，中间标注省略字节数；切点对齐 UTF-8 字符边界，避免中文截断成乱码。
 func truncate(s string) string {
 	if len(s) <= maxOutput {
 		return s
 	}
 	half := maxOutput / 2
-	return s[:half] + fmt.Sprintf("\n...（已省略 %d 字节）...\n", len(s)-maxOutput) + s[len(s)-half:]
+	headEnd := half
+	for headEnd > 0 && !utf8.RuneStart(s[headEnd]) {
+		headEnd--
+	}
+	tailStart := len(s) - half
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	return s[:headEnd] + fmt.Sprintf("\n...（已省略 %d 字节）...\n", tailStart-headEnd) + s[tailStart:]
 }
 
 // syncBuffer 收集部署日志：pipeline 会并发写 Out（每台主机一个 goroutine），必须加锁。

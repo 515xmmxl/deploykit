@@ -105,3 +105,43 @@ func TestExpandSSHPath(t *testing.T) {
 		t.Fatal("绝对路径不应被改写")
 	}
 }
+
+func TestResolveSSHIncludePath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	// OpenSSH 规定用户配置里的相对 Include 路径相对于 ~/.ssh
+	got := resolveSSHIncludePath("config.d/*")
+	want := filepath.Join(home, ".ssh", "config.d", "*")
+	if got != want {
+		t.Fatalf("相对 Include 应基于 ~/.ssh，实际 %q，期望 %q", got, want)
+	}
+	if got := resolveSSHIncludePath(filepath.Join(home, "conf.d", "*.conf")); got != filepath.Join(home, "conf.d", "*.conf") {
+		t.Fatalf("绝对 Include 路径不应被改写: %q", got)
+	}
+}
+
+func TestParseSSHConfigRelativeInclude(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sshDir := filepath.Join(home, ".ssh")
+	configDir := filepath.Join(sshDir, "config.d")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("创建 .ssh/config.d 失败: %v", err)
+	}
+	writeTempFile(t, configDir, "extra.conf", "Host extra\n  HostName 10.0.0.12\n")
+	configPath := writeTempFile(t, sshDir, "config", "Include config.d/*\n\nHost main\n  HostName 10.0.0.11\n")
+
+	blocks, err := parseSSHConfig(configPath, 0)
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if alias, ok := lookupSSHAlias(blocks, "extra"); !ok || alias.HostName != "10.0.0.12" {
+		t.Fatalf("相对 Include 未生效: %+v ok=%v", alias, ok)
+	}
+	if alias, ok := lookupSSHAlias(blocks, "main"); !ok || alias.HostName != "10.0.0.11" {
+		t.Fatalf("主配置未生效: %+v ok=%v", alias, ok)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -60,6 +61,7 @@ func (c *Client) Close() {
 }
 
 // Run 在远端执行命令，stdout/stderr 合并流式写入 out。
+// x/crypto/ssh 会用两个 goroutine 并发拷贝 stdout/stderr，这里加锁保证 out 并发安全。
 func (c *Client) Run(cmd string, out io.Writer) error {
 	session, err := c.ssh.NewSession()
 	if err != nil {
@@ -67,10 +69,23 @@ func (c *Client) Run(cmd string, out io.Writer) error {
 	}
 	defer session.Close()
 	if out != nil {
-		session.Stdout = out
-		session.Stderr = out
+		w := &syncWriter{w: out}
+		session.Stdout = w
+		session.Stderr = w
 	}
 	return session.Run(cmd)
+}
+
+// syncWriter 让并发写串行落到同一个 writer，避免日志/输出数据竞争。
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
 }
 
 // RunOutput 执行命令并返回合并输出，适合检查类命令。
@@ -95,9 +110,13 @@ func (c *Client) Upload(localPath, remotePath string, onProgress func(written, t
 	if err != nil {
 		return 0, err
 	}
-	defer dst.Close()
 	w := &progressWriter{w: dst, total: total, onProgress: onProgress}
-	return io.Copy(w, src)
+	written, copyErr := io.Copy(w, src)
+	// SFTP 关闭阶段的错误可能只在 Close 时返回，不能吞掉，否则坏文件会被当成上传成功
+	if closeErr := dst.Close(); copyErr == nil && closeErr != nil {
+		return written, fmt.Errorf("关闭远端文件失败: %w", closeErr)
+	}
+	return written, copyErr
 }
 
 // progressWriter 统计已写字节，每跨过 10% 回调一次，避免高频日志输出。
@@ -126,6 +145,12 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 // cleanup 用于关闭 ssh-agent 连接，调用方在认证结束后执行。
 func authMethods(h config.Host) (methods []ssh.AuthMethod, cleanup func(), err error) {
 	cleanup = func() {}
+	// 出错时（如已连上 ssh-agent 后私钥失败）也要关闭 agent 连接，避免句柄泄漏
+	defer func() {
+		if err != nil {
+			cleanup()
+		}
+	}()
 	if pwd := password(h); pwd != "" {
 		methods = append(methods, ssh.Password(pwd))
 	}
@@ -141,18 +166,22 @@ func authMethods(h config.Host) (methods []ssh.AuthMethod, cleanup func(), err e
 	for _, keyPath := range keys {
 		p, err := expandHome(keyPath)
 		if err != nil {
-			return nil, cleanup, err
+			if h.Key != "" && len(methods) == 0 {
+				return nil, cleanup, err
+			}
+			continue
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			if h.Key != "" {
+			// 已有密码/agent 可用时跳过无效私钥，避免模板默认 key 阻断登录
+			if h.Key != "" && len(methods) == 0 {
 				return nil, cleanup, fmt.Errorf("读取私钥 %s 失败: %w", p, err)
 			}
 			continue
 		}
 		signer, err := parseKey(data, h.Name)
 		if err != nil {
-			if h.Key != "" {
+			if h.Key != "" && len(methods) == 0 {
 				return nil, cleanup, fmt.Errorf("解析私钥 %s 失败（带口令的私钥请设置环境变量 %s）: %w", p, KeyPassphraseEnvName(h.Name), err)
 			}
 			continue
@@ -250,9 +279,12 @@ func hostKeyCallback() ssh.HostKeyCallback {
 	if err == nil {
 		kh := filepath.Join(home, ".ssh", "known_hosts")
 		if _, err := os.Stat(kh); err == nil {
-			if cb, err := knownhosts.New(kh); err == nil {
+			cb, err := knownhosts.New(kh)
+			if err == nil {
 				return cb
 			}
+			// 存在但解析失败时不能静默跳过校验，至少给出明确告警
+			fmt.Fprintf(os.Stderr, "[deploykit] 警告: 解析 known_hosts 失败，本次跳过主机指纹校验: %v\n", err)
 		}
 	}
 	return ssh.InsecureIgnoreHostKey()
