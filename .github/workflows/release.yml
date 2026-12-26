@@ -3,6 +3,12 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # 支持在 Actions 页面点 Run workflow 手动发布，输入版本号即可
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本标签，如 v0.1.0"
+        required: true
 
 permissions:
   contents: write
@@ -14,9 +20,35 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      - name: 解析版本号
+        id: version
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="${MANUAL_VERSION}"
+          else
+            tag="${REF_NAME}"
+          fi
+          case "${tag}" in
+            v*) ;;
+            *) echo "版本号必须以 v 开头，例如 v0.1.0" >&2; exit 1 ;;
+          esac
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # 手动触发时本地补一个 tag，供 GoReleaser 计算版本与变更日志
+      - name: 手动运行时补打本地 tag
+        if: github.event_name == 'workflow_dispatch'
+        run: git tag "${{ steps.version.outputs.tag }}"
+
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
@@ -24,21 +56,27 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}
+
       # 插件两种包：轻量版（不含 CLI）与按平台内置 CLI 版（解压即用，不依赖 PATH）
-      - name: Package Orca plugin (light)
+      - name: 打包 Orca 插件（轻量版）
         shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           cd orca-plugin
           zip -r "../deploykit-orca-plugin_${version}.zip" .
           cd ..
 
-      - name: Package Orca plugin with bundled CLI
+      - name: 打包 Orca 插件（内置各平台 CLI）
         shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
             goos="${target%/*}"
             goarch="${target#*/}"
@@ -52,7 +90,8 @@ jobs:
           done
           sha256sum deploykit-orca-plugin_*.zip >> dist/checksums.txt
 
-      - name: Upload Orca plugins to release
+      - name: 上传插件包到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" deploykit-orca-plugin_*.zip dist/checksums.txt --clobber
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release upload "${TAG}" deploykit-orca-plugin_*.zip dist/checksums.txt --clobber
