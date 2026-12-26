@@ -3,66 +3,144 @@ name: release
 on:
   push:
     tags: ["v*"]
-  # 支持在 Actions 页面点 Run workflow 手动发布，输入版本号即可
+  # 支持在 Actions 页面点 Run workflow 手动发布：
+  # 版本号留空自动取最新稳定版补丁号 +1，首次发布为 0.1.0
   workflow_dispatch:
     inputs:
       version:
-        description: "版本标签，如 v0.1.0"
-        required: true
+        description: "版本号（如 v0.1.0 或 0.1.0；留空自动取最新稳定版补丁号 +1，首次发布为 0.1.0）"
+        required: false
+        type: string
+
+concurrency:
+  group: deploykit-release
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  goreleaser:
+  prepare:
+    name: 准备发布版本
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - name: 检出代码
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: 解析版本号
+      - name: 计算版本号并校验
         id: version
         env:
-          MANUAL_VERSION: ${{ inputs.version }}
+          REQUESTED_VERSION: ${{ inputs.version }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            tag="${MANUAL_VERSION}"
-          else
-            tag="${REF_NAME}"
+          REPO="515xmmxl/deploykit"
+          if [ "$GITHUB_REPOSITORY" != "$REPO" ]; then
+            echo "发布流水线只允许在 ${REPO} 运行，当前仓库：${GITHUB_REPOSITORY}" >&2
+            exit 1
           fi
-          case "${tag}" in
-            v*) ;;
-            *) echo "版本号必须以 v 开头，例如 v0.1.0" >&2; exit 1 ;;
-          esac
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="$(printf '%s' "${REQUESTED_VERSION}" | tr -d '[:space:]')"
+          else
+            TAG="${REF_NAME}"
+          fi
+          RELEASES="$(gh api "repos/${REPO}/releases?per_page=100")"
+          HIGHEST="$(echo "$RELEASES" | jq -r '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name | ltrimstr("v")] | sort_by(split(".") | map(tonumber)) | last // empty')"
+          if [ -z "$TAG" ]; then
+            if [ -z "$HIGHEST" ]; then
+              VERSION="0.1.0"
+            else
+              IFS=. read -r MAJOR MINOR PATCH <<< "$HIGHEST"
+              VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+            fi
+            TAG="v${VERSION}"
+          else
+            VERSION="${TAG#v}"
+            if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "版本号格式错误：${TAG}，应为 vX.Y.Z 或 X.Y.Z" >&2
+              exit 1
+            fi
+            TAG="v${VERSION}"
+          fi
+          if [ -n "$HIGHEST" ] && [ "$(printf '%s\n%s\n' "$HIGHEST" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+            echo "已存在更新的稳定版本 v${HIGHEST}，禁止发布更旧的版本" >&2
+            exit 1
+          fi
+          if echo "$RELEASES" | jq -e --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | length > 0' >/dev/null; then
+            echo "已存在标签 ${TAG} 的 Release 或草稿，每次发布必须是全新版本" >&2
+            exit 1
+          fi
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && gh api "repos/${REPO}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "标签 ${TAG} 已存在，请递增版本号" >&2
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
+          {
+            echo "### 准备发布版本"
+            echo "- 版本号：${VERSION}"
+            echo "- 标签：${TAG}"
+            echo "- 提交：${SHA}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
-      # 手动触发时本地补一个 tag，供 GoReleaser 计算版本与变更日志
-      - name: 手动运行时补打本地 tag
-        if: github.event_name == 'workflow_dispatch'
-        run: git tag "${{ steps.version.outputs.tag }}"
+  goreleaser:
+    name: 构建并发布
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: 检出待发布提交
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
 
-      - uses: goreleaser/goreleaser-action@v6
+      - name: 配置 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 创建并推送版本标签
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}^{commit}" >/dev/null; then
+            git tag -a "${TAG}" -m "deploykit ${TAG}" "${SHA}"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: GoReleaser 构建并发布
+        uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ steps.version.outputs.tag }}
 
       # 插件两种包：轻量版（不含 CLI）与按平台内置 CLI 版（解压即用，不依赖 PATH）
       - name: 打包 Orca 插件（轻量版）
         shell: bash
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -73,7 +151,7 @@ jobs:
       - name: 打包 Orca 插件（内置各平台 CLI）
         shell: bash
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -93,5 +171,5 @@ jobs:
       - name: 上传插件包到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release upload "${TAG}" deploykit-orca-plugin_*.zip dist/checksums.txt --clobber

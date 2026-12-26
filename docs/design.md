@@ -224,7 +224,7 @@ deploykit version
 
 ### 阶段 3（可选）
 
-- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布；插件同时产出轻量版 zip 与按平台内置 CLI 的 zip——后者解压即用，不依赖 PATH）
+- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布或 Actions 页面手动触发（版本号留空自动补丁号 +1）；插件同时产出轻量版 zip 与按平台内置 CLI 的 zip——后者解压即用，不依赖 PATH）
 - [x] deploykit 可执行文件按「插件设置 > 插件内 `bin/` > 工作区 > PATH > 常见安装目录」解析，面板显示实际来源；找不到时提前告警
 - [x] `go.mod` module 改为 `github.com/515xmmxl/deploykit` 并同步内部 import
 - [ ] 推 GitHub 仓库并打 `v0.1.0` 标签完成首次发布

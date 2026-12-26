@@ -56,4 +56,4 @@ docs/design.md                 设计方案与待办
 - 改配置结构时同步更新 `internal/config/templates/deploy.yaml` 与 `docs/design.md`。
 - 部署配置 `deploy.yaml` 属于业务项目，不入库（已在 `.gitignore`）。
 - 当前阶段：阶段 1（MCP + skill）、阶段 2（Orca 插件壳）、开源最小包（README/LICENSE/CI/GoReleaser/单测/sshHost 别名）主体完成，待真实环境联调与发布，详见 docs/design.md 第 9 节。
-- module 路径为 `github.com/515xmmxl/deploykit`，新增内部包用这个前缀 import；发布靠打 `v*` 标签触发 GoReleaser。
+- module 路径为 `github.com/515xmmxl/deploykit`，新增内部包用这个前缀 import；发布靠打 `v*` 标签或 Actions 页面手动运行 `release` 工作流（版本号留空自动补丁号 +1），由 GoReleaser 发布。

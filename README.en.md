@@ -157,7 +157,7 @@ go build -o deploykit .
 go test ./...
 ```
 
-CI builds and tests on Windows, macOS and Linux; pushing a `v*` tag publishes multi-platform binaries with GoReleaser.
+CI builds and tests on Windows, macOS and Linux; pushing a `v*` tag publishes multi-platform binaries with GoReleaser. You can also run the `release` workflow manually from the Actions page: leave the version input empty to bump the latest stable release's patch version by 1 (the first release is `0.1.0`).
 
 ## License
 

@@ -165,7 +165,7 @@ go build -o deploykit .
 go test ./...
 ```
 
-CI 在 Windows / macOS / Linux 三平台跑构建与测试，打 `v*` 标签由 GoReleaser 发布多平台二进制。
+CI 在 Windows / macOS / Linux 三平台跑构建与测试，打 `v*` 标签由 GoReleaser 发布多平台二进制；也可以在 Actions 页面手动运行 `release` 工作流，版本号留空会自动把最新稳定版的补丁号 +1（首次为 `0.1.0`）。
 
 ## License
 
