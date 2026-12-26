@@ -9,69 +9,81 @@
       }
       body {
         margin: 0;
-        padding: 12px;
+        padding: 10px 12px 16px;
         font-family: system-ui, sans-serif;
         font-size: 13px;
+        line-height: 1.45;
         color: var(--orca-foreground, #ddd);
         background: var(--orca-background, transparent);
       }
-      .project {
-        margin-bottom: 10px;
+
+      /* 顶部项目信息 */
+      .panel-head {
+        margin-bottom: 12px;
       }
-      .project-head {
+      .head-main {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 8px;
+        gap: 6px;
       }
-      .project .name {
+      .project-name {
+        font-size: 14px;
         font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
-      button.link {
-        padding: 2px 6px;
-        border: 1px solid transparent;
-        background: transparent;
+      .branch {
+        flex: 0 0 auto;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: rgba(127, 127, 127, 0.18);
         color: var(--orca-muted-foreground, #999);
-        font-size: 12px;
+        font-size: 11px;
       }
-      button.link:hover {
-        border-color: var(--orca-border, #555);
-        color: var(--orca-foreground, #ddd);
-      }
-      .muted {
+      .head-sub,
+      .head-hint {
+        margin-top: 2px;
+        font-size: 11.5px;
         color: var(--orca-muted-foreground, #999);
-        font-size: 12px;
         word-break: break-all;
       }
-      .muted.warn {
-        color: var(--orca-warning-foreground, #e5a50a);
+      .head-hint.warn {
+        color: #e5a50a;
       }
-      label.field {
-        display: block;
-        margin: 10px 0 4px;
+
+      /* 分组：让「配置 / 密码 / 目标 / 日志」一眼分开 */
+      .group {
+        margin-bottom: 12px;
+      }
+      .group-title {
+        margin-bottom: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        opacity: 0.88;
+      }
+      .group-hint {
+        margin-top: 4px;
+        font-size: 11.5px;
         color: var(--orca-muted-foreground, #999);
       }
+
       input[type='text'],
+      input[type='password'],
       select {
         width: 100%;
-        padding: 5px 8px;
+        height: 30px;
+        padding: 0 8px;
         border: 1px solid var(--orca-border, #555);
         border-radius: 6px;
         background: var(--orca-input-background, transparent);
         color: var(--orca-foreground, #ddd);
         font: inherit;
       }
-      .options {
-        display: flex;
-        gap: 12px;
-        margin-top: 8px;
-        color: var(--orca-muted-foreground, #999);
+      select {
+        cursor: pointer;
       }
-      .options label {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-      }
+
       .row {
         display: flex;
         gap: 6px;
@@ -82,79 +94,155 @@
       .row button {
         flex: 0 0 auto;
       }
-      .actions {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 6px;
-        margin-top: 10px;
+
+      .options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        margin-top: 8px;
+        color: var(--orca-muted-foreground, #999);
+        font-size: 12px;
       }
+      .options label {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+      }
+      .options input {
+        margin: 0;
+      }
+
       button {
-        padding: 6px 8px;
+        height: 30px;
+        padding: 0 10px;
         border: 1px solid var(--orca-border, #555);
         border-radius: 6px;
         background: var(--orca-secondary, #2a2a2a);
         color: var(--orca-foreground, #ddd);
-        cursor: pointer;
         font: inherit;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--orca-primary, #3b82f6);
+      }
+      /* 禁用时保持文字可读，避免「部署」两个字糊成一片 */
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
       }
       button.primary {
-        background: var(--orca-primary, #3b82f6);
         border-color: var(--orca-primary, #3b82f6);
+        background: var(--orca-primary, #3b82f6);
         color: #fff;
+        font-weight: 600;
       }
-      button.wide {
+      button.primary:disabled {
+        background: var(--orca-secondary, #2a2a2a);
+        border-color: var(--orca-border, #555);
+        color: var(--orca-foreground, #ddd);
+        opacity: 0.6;
+      }
+      button.danger {
+        color: #ff6b6b;
+        border-color: rgba(255, 107, 107, 0.45);
+      }
+      button.link {
+        height: 24px;
+        padding: 0 6px;
+        border-color: transparent;
+        background: transparent;
+        color: var(--orca-muted-foreground, #999);
+        font-size: 11.5px;
+      }
+      button.link:hover:not(:disabled) {
+        border-color: var(--orca-border, #555);
+        color: var(--orca-foreground, #ddd);
+      }
+
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin: 2px 0 12px;
+      }
+      .actions .wide {
         grid-column: 1 / -1;
       }
-      button:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
+
       .status {
-        margin-top: 10px;
         min-height: 1.4em;
+        margin-bottom: 8px;
         color: var(--orca-muted-foreground, #999);
+        font-size: 12px;
+      }
+
+      .log-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 6px;
+      }
+      .log-head .group-title {
+        margin-bottom: 0;
+      }
+      .log-tools {
+        display: flex;
+        gap: 2px;
       }
       pre.log {
-        margin: 8px 0 0;
-        padding: 8px;
-        max-height: 45vh;
+        margin: 0;
+        padding: 8px 10px;
+        min-height: 140px;
+        max-height: 46vh;
         overflow: auto;
         border: 1px solid var(--orca-border, #555);
         border-radius: 6px;
-        background: var(--orca-secondary, rgba(0, 0, 0, 0.15));
+        background: rgba(0, 0, 0, 0.2);
         font-family: ui-monospace, Consolas, monospace;
-        font-size: 12px;
+        font-size: 11.5px;
+        line-height: 1.5;
         white-space: pre-wrap;
         word-break: break-all;
+      }
+      pre.log:empty::before {
+        content: '暂无日志，点击「查看计划」或「部署」开始';
+        color: var(--orca-muted-foreground, #777);
       }
     </style>
   </head>
   <body>
-    <div class="project">
-      <div class="project-head">
-        <div class="name" id="project-name">读取工作区…</div>
-        <button id="refresh" class="link" type="button" title="重新读取工作区与 deploy.yaml 列表">刷新</button>
+    <div class="panel-head">
+      <div class="head-main">
+        <span class="project-name" id="project-name">读取工作区…</span>
+        <span class="branch" id="project-branch" hidden></span>
       </div>
-      <div class="muted" id="project-meta"></div>
-      <div class="muted" id="binary-info"></div>
+      <div class="head-sub" id="project-meta"></div>
+      <div class="head-hint" id="binary-info"></div>
     </div>
 
-    <label class="field" for="config">部署配置</label>
-    <select id="config"></select>
-
-    <label class="field" for="password">SSH 密码（保存在本机加密存储，部署时自动使用）</label>
-    <div class="row">
-      <input id="password" type="password" placeholder="留空使用环境变量或私钥" />
-      <button id="save-password" type="button">保存</button>
+    <div class="group">
+      <div class="group-title">部署配置</div>
+      <select id="config"></select>
     </div>
 
-    <label class="field" for="targets">目标（标签 / 主机名 / IP，留空表示全部主机）</label>
-    <input id="targets" type="text" placeholder="例如 test 或 10.0.0.11" />
+    <div class="group">
+      <div class="group-title">SSH 密码</div>
+      <div class="row">
+        <input id="password" type="password" placeholder="留空使用环境变量或私钥" />
+        <button id="save-password" type="button">保存</button>
+      </div>
+      <div class="group-hint">保存在本机加密存储，部署时自动使用，不会写入 deploy.yaml</div>
+    </div>
 
-    <div class="options">
-      <label><input id="skip-build" type="checkbox" />跳过构建</label>
-      <label><input id="skip-upload" type="checkbox" />跳过上传</label>
-      <label><input id="auto-rollback" type="checkbox" />失败自动回滚</label>
+    <div class="group">
+      <div class="group-title">目标与选项</div>
+      <input id="targets" type="text" placeholder="标签 / 主机名 / IP，留空表示全部主机" />
+      <div class="options">
+        <label><input id="skip-build" type="checkbox" />跳过构建</label>
+        <label><input id="skip-upload" type="checkbox" />跳过上传</label>
+        <label><input id="auto-rollback" type="checkbox" />失败自动回滚</label>
+      </div>
     </div>
 
     <div class="actions">
@@ -162,11 +250,21 @@
       <button id="status">查看状态</button>
       <button id="deploy" class="primary">部署</button>
       <button id="rollback">回滚</button>
-      <button id="cancel" class="wide" disabled>停止当前任务</button>
+      <button id="cancel" class="wide danger" disabled>停止当前任务</button>
     </div>
 
     <div class="status" id="status-line"></div>
-    <pre class="log" id="log"></pre>
+
+    <div class="group">
+      <div class="log-head">
+        <span class="group-title">日志</span>
+        <div class="log-tools">
+          <button id="scroll-bottom" class="link" type="button">到底部</button>
+          <button id="clear-log" class="link" type="button">清空</button>
+        </div>
+      </div>
+      <pre class="log" id="log"></pre>
+    </div>
 
     <script>
       'use strict'
@@ -177,6 +275,7 @@
       var buttons = ['plan', 'status', 'deploy', 'rollback'].map(function (id) {
         return document.getElementById(id)
       })
+      var cancelButton = document.getElementById('cancel')
 
       function append(text) {
         var atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 8
@@ -205,7 +304,7 @@
         buttons.forEach(function (button) {
           button.disabled = running
         })
-        document.getElementById('cancel').disabled = !running
+        cancelButton.disabled = !running
         statusEl.textContent = running ? '任务执行中…' : ''
       }
 
@@ -220,25 +319,28 @@
           .then(function (info) {
             state.workspaceId = info.workspace.id
             document.getElementById('project-name').textContent = info.workspace.name
-            var meta = info.workspace.path + (info.workspace.branch ? ' · ' + info.workspace.branch : '')
+            var branchEl = document.getElementById('project-branch')
+            branchEl.hidden = !info.workspace.branch
+            branchEl.textContent = info.workspace.branch || ''
+
+            var meta = info.workspace.path
             if (!info.hasConfig) {
               meta += ' · 缺少 deploy.yaml'
             }
             document.getElementById('project-meta').textContent = meta
+
             var binaryEl = document.getElementById('binary-info')
             if (info.binary.available) {
-              binaryEl.className = 'muted'
+              binaryEl.className = 'head-hint'
               binaryEl.textContent = info.binary.source === 'path'
                 ? 'deploykit: PATH 中的 ' + info.binary.command
                 : 'deploykit: ' + info.binary.command
             } else {
               // 提前暴露问题，避免点部署才发现找不到可执行文件
-              binaryEl.className = 'muted warn'
+              binaryEl.className = 'head-hint warn'
               binaryEl.textContent = '未找到 deploykit：请装进 PATH，或在插件设置里填写可执行文件路径'
             }
-            if (info.binary.source === 'settings') {
-              document.getElementById('project-meta').title = info.binary.command
-            }
+
             document.getElementById('password').placeholder = info.hasPassword
               ? '已保存，留空即用'
               : '留空使用环境变量或私钥'
@@ -369,6 +471,21 @@
         statusEl.textContent = '任务' + result
       })
 
+      document.getElementById('plan').addEventListener('click', function () {
+        run('plan')
+      })
+      document.getElementById('deploy').addEventListener('click', function () {
+        run('up')
+      })
+      document.getElementById('status').addEventListener('click', function () {
+        run('status')
+      })
+      document.getElementById('scroll-bottom').addEventListener('click', function () {
+        logEl.scrollTop = logEl.scrollHeight
+      })
+      document.getElementById('clear-log').addEventListener('click', function () {
+        setLog('')
+      })
       document.getElementById('cancel').addEventListener('click', function () {
         statusEl.textContent = '正在停止…'
         orca.plugin
@@ -382,13 +499,6 @@
             statusEl.textContent = '停止失败：' + errorText(error)
           })
       })
-
-      document.getElementById('plan').addEventListener('click', function () {
-        run('plan')
-      })
-      document.getElementById('refresh').addEventListener('click', function () {
-        refresh()
-      })
       document.getElementById('save-password').addEventListener('click', function () {
         var input = document.getElementById('password')
         orca.plugin
@@ -401,12 +511,6 @@
           .catch(function (error) {
             statusEl.textContent = '保存密码失败：' + errorText(error)
           })
-      })
-      document.getElementById('deploy').addEventListener('click', function () {
-        run('up')
-      })
-      document.getElementById('status').addEventListener('click', function () {
-        run('status')
       })
       // 沙箱 iframe 里 window.confirm 可能被禁用，改成「再点一次确认」
       var rollbackButton = document.getElementById('rollback')

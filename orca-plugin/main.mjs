@@ -6,7 +6,7 @@
 // 后续日志与结果走 orca.panels.post，面板用事件接收。
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 
 // 日志只留最近一段，避免长时间运行把内存撑大；面板同理。
 const LOG_LIMIT = 200_000
@@ -44,8 +44,12 @@ export default async function activate(orca) {
     // 一次列出工作区里所有可部署配置（根 + 一层子目录），面板据此给出下拉选择
     const configs = scanConfigs(workspace.path)
     const configPath = await resolveConfigPath(orca, workspace, null, configs)
+    // workspace.name 在 Orca 里常常是分支名，优先用仓库名，其次目录名
+    const projectName = typeof workspace.project === 'string' && workspace.project !== ''
+      ? workspace.project
+      : basename(workspace.path)
     return {
-      workspace: { id: workspace.id, name: workspace.name, branch: workspace.branch, path: workspace.path },
+      workspace: { id: workspace.id, name: projectName, branch: workspace.branch, path: workspace.path },
       binary,
       configs,
       configPath,
