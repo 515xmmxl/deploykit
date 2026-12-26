@@ -6,6 +6,7 @@
 // 后续日志与结果走 orca.panels.post，面板用事件接收。
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 
 // 日志只留最近一段，避免长时间运行把内存撑大；面板同理。
@@ -307,8 +308,28 @@ async function resolveBinary(orca, workspace) {
   if (existsSync(local)) {
     return { command: local, source: 'workspace', available: true }
   }
+  // PATH 里没有时再试常见安装目录，覆盖「解压到默认位置但没加 PATH」的用户
+  for (const candidate of commonInstallPaths(name)) {
+    if (existsSync(candidate)) {
+      return { command: candidate, source: 'auto', available: true }
+    }
+  }
   // 装进 PATH 的开源用户不用配任何设置，这里顺手判断能否解析到
   return { command: name, source: 'path', available: commandAvailable(name) }
+}
+
+/** 常见安装位置：~bin、%LOCALAPPDATA%\Programs\deploykit、/usr/local/bin、Homebrew 等。 */
+function commonInstallPaths(name) {
+  const home = homedir()
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA ?? ''
+    return [
+      join(localAppData, 'Programs', 'deploykit', name),
+      join(home, 'bin', name),
+      join(home, '.deploykit', 'bin', name)
+    ]
+  }
+  return ['/usr/local/bin/deploykit', '/opt/homebrew/bin/deploykit', join(home, '.local', 'bin', 'deploykit')]
 }
 
 /** 判断可执行文件是否可用：带路径的看文件，裸命令名遍历 PATH（不用 where，避免被当前目录误导）。 */

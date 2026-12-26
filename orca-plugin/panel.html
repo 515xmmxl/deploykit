@@ -49,7 +49,8 @@
         word-break: break-all;
       }
       .head-hint.warn {
-        color: #e5a50a;
+        color: #c69026;
+        font-weight: 500;
       }
 
       /* 分组：让「配置 / 密码 / 目标 / 日志」一眼分开 */
@@ -131,21 +132,31 @@
         opacity: 0.55;
         cursor: not-allowed;
       }
+      /* 主按钮用固定绿色：Orca 的 primary 在亮色主题下接近白色，白底白字会看不清 */
       button.primary {
-        border-color: var(--orca-primary, #3b82f6);
-        background: var(--orca-primary, #3b82f6);
+        border-color: #2ea043;
+        background: #2ea043;
         color: #fff;
         font-weight: 600;
       }
+      button.primary:hover:not(:disabled) {
+        border-color: #2c8a3d;
+        background: #2c8a3d;
+      }
       button.primary:disabled {
-        background: var(--orca-secondary, #2a2a2a);
-        border-color: var(--orca-border, #555);
-        color: var(--orca-foreground, #ddd);
-        opacity: 0.6;
+        border-color: #57606a;
+        background: #57606a;
+        color: #fff;
+        opacity: 0.7;
       }
       button.danger {
-        color: #ff6b6b;
-        border-color: rgba(255, 107, 107, 0.45);
+        border-color: rgba(229, 72, 77, 0.45);
+        background: rgba(229, 72, 77, 0.08);
+        color: #e5484d;
+      }
+      button.danger:hover:not(:disabled) {
+        border-color: #e5484d;
+        background: rgba(229, 72, 77, 0.16);
       }
       button.link {
         height: 24px;
@@ -175,6 +186,14 @@
         margin-bottom: 8px;
         color: var(--orca-muted-foreground, #999);
         font-size: 12px;
+      }
+      .status.success {
+        color: #2ea043;
+        font-weight: 500;
+      }
+      .status.error {
+        color: #e5484d;
+        font-weight: 500;
       }
 
       .log-head {
@@ -305,6 +324,7 @@
           button.disabled = running
         })
         cancelButton.disabled = !running
+        statusEl.className = 'status'
         statusEl.textContent = running ? '任务执行中…' : ''
       }
 
@@ -410,6 +430,7 @@
             if (snapshot.running) {
               setRunning(true)
             } else if (snapshot.ok === false) {
+              statusEl.className = 'status error'
               statusEl.textContent = '上次任务失败（退出码 ' + snapshot.exitCode + '）'
             }
           })
@@ -468,6 +489,7 @@
             ? '成功'
             : '失败（退出码 ' + message.exitCode + '）'
         append('==> ' + message.command + ' ' + result)
+        statusEl.className = 'status ' + (message.cancelled ? '' : message.ok ? 'success' : 'error')
         statusEl.textContent = '任务' + result
       })
 
