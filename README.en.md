@@ -19,7 +19,13 @@ English | [中文](README.md)
 
 ## Install
 
-Download the archive for your platform from [Releases](../../releases/latest) and put `deploykit` (`deploykit.exe` on Windows) on your `PATH`.
+Download the archive for your platform from [Releases](../../releases/latest), unzip it and run once:
+
+```bash
+./deploykit install     # adds its own directory to the user PATH (HKCU on Windows, shell rc on Unix)
+```
+
+Open a new terminal and you are ready; adding `deploykit` to `PATH` manually works too.
 
 Or install with Go (1.26+):
 
@@ -113,6 +119,7 @@ deploykit rollback <tag|name|ip>... [--all]
 deploykit status <tag|name|ip>... [--all]
 deploykit hosts
 deploykit mcp [--workdir dir]
+deploykit install [--dry-run]
 deploykit version
 ```
 

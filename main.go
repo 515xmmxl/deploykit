@@ -8,6 +8,7 @@ import (
 
 	"github.com/515xmmxl/deploykit/internal/config"
 	"github.com/515xmmxl/deploykit/internal/deploy"
+	"github.com/515xmmxl/deploykit/internal/install"
 	"github.com/515xmmxl/deploykit/internal/mcp"
 )
 
@@ -37,6 +38,8 @@ func main() {
 		err = runHosts(os.Args[2:])
 	case "mcp":
 		err = runMCP(os.Args[2:])
+	case "install":
+		err = runInstall(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return
@@ -65,6 +68,7 @@ func usage() {
   deploykit status <tag|主机名|IP>... [选项]           查看产物、进程与备份
   deploykit hosts [--file deploy.yaml]                列出全部主机并测试 SSH 连通性
   deploykit mcp [--file deploy.yaml] [--workdir 目录]  以 MCP stdio server 运行，供 agent 调用
+  deploykit install [--dry-run]                        把自身所在目录加入用户 PATH
   deploykit version                                   显示版本号
 
 mcp 说明:
@@ -178,6 +182,14 @@ func runMCP(args []string) error {
 		}
 	}
 	return mcp.Serve(*file, version)
+}
+
+// runInstall 把 deploykit 所在目录写入用户 PATH，省去手工 setx 的步骤。
+func runInstall(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "只打印将要做的操作")
+	_ = fs.Parse(args)
+	return install.Run(*dryRun)
 }
 
 // splitArgs 把选项与位置参数分开，支持 `up test --dry-run` 这种选项写在参数后面的写法

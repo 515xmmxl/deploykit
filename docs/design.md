@@ -68,6 +68,10 @@ deploykit/
     │   └── agent_unix.go            # Unix ssh-agent socket 连接
     ├── deploy/
     │   └── pipeline.go              # Build / Deploy / Up / Rollback / Status / Hosts、并发与日志
+    ├── install/
+    │   ├── install.go               # deploykit install：把自身目录写入用户 PATH
+    │   ├── path_windows.go          # 写 HKCU\Environment 并广播 WM_SETTINGCHANGE
+    │   └── path_unix.go             # 追加 shell rc（zsh/bash/profile）
     └── mcp/
         ├── server.go                # MCP stdio JSON-RPC 循环与握手
         └── tools.go                 # 4 个部署工具定义与执行
@@ -118,6 +122,8 @@ deploykit rollback <tag|主机名|IP>... [--file deploy.yaml]
 deploykit status <tag|主机名|IP>... [--file deploy.yaml]
 deploykit hosts [--file deploy.yaml]
 deploykit mcp [--file deploy.yaml] [--workdir 目录]
+deploykit install [--dry-run]
+deploykit version
 ```
 
 - 目标选择：匹配 `hosts[].name`、`hosts[].ip` 或 `hosts[].tags`，多个条件取并集并去重；有未匹配的目标直接报错退出。

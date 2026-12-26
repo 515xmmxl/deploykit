@@ -19,7 +19,13 @@
 
 ## 安装
 
-从 [Releases](../../releases/latest) 下载对应平台的压缩包，解压后把 `deploykit`（Windows 为 `deploykit.exe`）放进 `PATH`。
+从 [Releases](../../releases/latest) 下载对应平台的压缩包，解压后运行一次：
+
+```bash
+./deploykit install     # 把自身所在目录加入用户 PATH（Windows 写 HKCU，Unix 追加 shell rc）
+```
+
+新开终端即可直接使用；也可以手动把 `deploykit`（Windows 为 `deploykit.exe`）放进 `PATH`。
 
 也可以直接用 Go 安装（需要 Go 1.26+）：
 
@@ -117,6 +123,7 @@ deploykit rollback <tag|主机名|IP>... [--all]
 deploykit status <tag|主机名|IP>... [--all]
 deploykit hosts
 deploykit mcp [--workdir 目录]
+deploykit install [--dry-run]
 deploykit version
 ```
 
