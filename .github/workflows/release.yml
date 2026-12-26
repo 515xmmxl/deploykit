@@ -24,8 +24,8 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # 插件单独打 zip：Orca 从文件夹安装，解压后选目录即可，不用克隆整个仓库
-      - name: Package Orca plugin
+      # 插件两种包：轻量版（不含 CLI）与按平台内置 CLI 版（解压即用，不依赖 PATH）
+      - name: Package Orca plugin (light)
         shell: bash
         run: |
           set -euo pipefail
@@ -33,12 +33,26 @@ jobs:
           cd orca-plugin
           zip -r "../deploykit-orca-plugin_${version}.zip" .
           cd ..
-          sha256sum "deploykit-orca-plugin_${version}.zip" >> dist/checksums.txt
-      - name: Upload Orca plugin to release
+
+      - name: Package Orca plugin with bundled CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            bin="deploykit"
+            [ "$goos" = "windows" ] && bin="deploykit.exe"
+            mkdir -p orca-plugin/bin
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "orca-plugin/bin/${bin}" .
+            (cd orca-plugin && zip -r "../deploykit-orca-plugin_${version}_${goos}_${goarch}.zip" .)
+            rm -rf orca-plugin/bin
+          done
+          sha256sum deploykit-orca-plugin_*.zip >> dist/checksums.txt
+
+      - name: Upload Orca plugins to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" "deploykit-orca-plugin_${GITHUB_REF_NAME#v}.zip" --clobber
-      - name: Re-upload checksums with plugin
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" dist/checksums.txt --clobber
+        run: gh release upload "${GITHUB_REF_NAME}" deploykit-orca-plugin_*.zip dist/checksums.txt --clobber

@@ -7,7 +7,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// 插件自身目录：内置版会把同版本 CLI 放在 bin/ 下
+const pluginRoot = dirname(fileURLToPath(import.meta.url))
 
 // 日志只留最近一段，避免长时间运行把内存撑大；面板同理。
 const LOG_LIMIT = 200_000
@@ -304,6 +308,11 @@ async function resolveBinary(orca, workspace) {
     return { command: configured, source: 'settings', available: commandAvailable(configured) }
   }
   const name = process.platform === 'win32' ? 'deploykit.exe' : 'deploykit'
+  // 内置版：插件目录 bin/ 附带同版本 CLI，下载即用，不受 PATH 影响
+  const bundled = join(pluginRoot, 'bin', name)
+  if (existsSync(bundled)) {
+    return { command: bundled, source: 'bundled', available: true }
+  }
   const local = join(workspace.path, name)
   if (existsSync(local)) {
     return { command: local, source: 'workspace', available: true }

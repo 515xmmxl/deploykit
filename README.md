@@ -42,7 +42,10 @@ go build -o deploykit .
 ./deploykit help
 ```
 
-**Orca 插件（可选）**：从 [Releases](../../releases/latest) 下载 `deploykit-orca-plugin_<版本>.zip`，解压后打开 Orca → Settings → Plugins → Install from folder，选解压出的目录；也可以克隆本仓库后直接选 `orca-plugin/` 目录。
+**Orca 插件（可选）**：从 [Releases](../../releases/latest) 下载插件包，解压后打开 Orca → Settings → Plugins → Install from folder，选解压出的目录。两种包：
+
+- `deploykit-orca-plugin_<版本>_<系统>_<架构>.zip`：内置同版本 CLI，**解压即用**，不用装 CLI、不用配 PATH
+- `deploykit-orca-plugin_<版本>.zip`：轻量版，只含插件脚本，需要本机已有 deploykit（PATH 或插件设置）
 
 ## 快速开始
 

@@ -219,11 +219,12 @@ deploykit version
 - `workspace.readContext` 不含路径，必须用 worker 的 `workspace.list`；远端工作区（`hostId` 为 `ssh:`/`runtime:`）的路径在本机不可用，插件直接拒绝。
 - `contributes.statusBarItems`（>=1.4.248）让 worker 常驻，部署不会因空闲被停；本机 Orca 1.4.259 不支持 `contributes.mcpServers`（>=1.4.276）。
 - 面板保存的 SSH 密码进 Orca 加密 secrets（`secrets:own`，本机钥匙串，不跨机），部署时以 `DEPLOYKIT_PASSWORD` 注入子进程；读不到 secrets 时回落到环境变量或私钥。
-- deploykit 可执行文件按「插件设置 > 工作区下的 exe > PATH」解析，面板显示实际来源；找不到时提前告警，避免点部署才失败。
+- deploykit 可执行文件按「插件设置 > 插件内 `bin/` > 工作区 > PATH > 常见目录」解析，面板显示实际来源；找不到时提前告警，避免点部署才失败。
 
 ### 阶段 3（可选）
 
-- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布；同时把 `orca-plugin/` 打成 `deploykit-orca-plugin_<版本>.zip` 一并上传，下载解压即可从文件夹安装）
+- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布；插件同时产出轻量版 zip 与按平台内置 CLI 的 zip——后者解压即用，不依赖 PATH）
+- [x] deploykit 可执行文件按「插件设置 > 插件内 `bin/` > 工作区 > PATH > 常见安装目录」解析，面板显示实际来源；找不到时提前告警
 - [x] `go.mod` module 改为 `github.com/515xmmxl/deploykit` 并同步内部 import
 - [ ] 推 GitHub 仓库并打 `v0.1.0` 标签完成首次发布
 - [ ] VS Code / IDEA 插件壳（复用同一 CLI）

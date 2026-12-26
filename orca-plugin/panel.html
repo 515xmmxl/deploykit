@@ -352,9 +352,13 @@
             var binaryEl = document.getElementById('binary-info')
             if (info.binary.available) {
               binaryEl.className = 'head-hint'
-              binaryEl.textContent = info.binary.source === 'path'
-                ? 'deploykit: PATH 中的 ' + info.binary.command
-                : 'deploykit: ' + info.binary.command
+              if (info.binary.source === 'bundled') {
+                binaryEl.textContent = 'deploykit: 插件内置版本'
+              } else if (info.binary.source === 'path') {
+                binaryEl.textContent = 'deploykit: PATH 中的 ' + info.binary.command
+              } else {
+                binaryEl.textContent = 'deploykit: ' + info.binary.command
+              }
             } else {
               // 提前暴露问题，避免点部署才发现找不到可执行文件
               binaryEl.className = 'head-hint warn'
