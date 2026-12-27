@@ -520,7 +520,7 @@ hosts:
     <script>
       'use strict'
       // 面板与 worker 的协议：plugin.request 发命令，orca.plugin.on 收日志与完成事件
-      var state = { workspaceId: null, runId: 0, running: false, targetsReady: false }
+      var state = { workspaceId: null, runId: 0, running: false, targetsReady: false, infoSeq: 0, hostsSeq: 0 }
       var logEl = document.getElementById('log')
       var statusEl = document.getElementById('status-line')
       var buttons = ['plan', 'status', 'deploy', 'rollback'].map(function (id) {
@@ -613,10 +613,16 @@ hosts:
         emptyCard.hidden = false
       }
 
-      function loadInfo() {
+      function loadInfo(workspaceId) {
+        var seq = ++state.infoSeq
+        var targetId = typeof workspaceId === 'string' && workspaceId !== '' ? workspaceId : state.workspaceId
         return orca.plugin
-          .request('deploykit.info', { workspaceId: state.workspaceId })
+          .request('deploykit.info', targetId ? { workspaceId: targetId } : {})
           .then(function (info) {
+            // 切换工作区后旧请求可能晚到，丢弃过期结果，避免面板又跳回上一个项目
+            if (seq !== state.infoSeq) {
+              return null
+            }
             state.workspaceId = info.workspace.id
             document.getElementById('project-name').textContent = info.workspace.name
             var branchEl = document.getElementById('project-branch')
@@ -662,6 +668,9 @@ hosts:
             return info
           })
           .catch(function (error) {
+            if (seq !== state.infoSeq) {
+              return null
+            }
             document.getElementById('project-name').textContent = '无法读取工作区'
             statusEl.className = 'status error'
             statusEl.textContent = errorText(error)
@@ -731,12 +740,18 @@ hosts:
 
       // 主机列表来自 deploykit targets --json，逐台保存密码后部署时自动注入
       function loadHosts() {
+        var seq = ++state.hostsSeq
+        var workspaceId = state.workspaceId
         return orca.plugin
           .request('deploykit.hosts', {
-            workspaceId: state.workspaceId,
+            workspaceId: workspaceId,
             configPath: document.getElementById('config').value
           })
           .then(function (result) {
+            // 工作区或配置已切换时丢弃旧主机列表，避免显示上一个项目的主机
+            if (seq !== state.hostsSeq || workspaceId !== state.workspaceId) {
+              return
+            }
             if (result && result.error) {
               setPanelState('error', result.error)
               return
@@ -745,8 +760,32 @@ hosts:
             renderHosts(Array.isArray(result.hosts) ? result.hosts : [])
           })
           .catch(function (error) {
+            if (seq !== state.hostsSeq || workspaceId !== state.workspaceId) {
+              return
+            }
             setPanelState('error', errorText(error))
           })
+      }
+
+      // 左侧切换项目（焦点工作区变化）后，跟随新工作区重载项目信息、配置列表与主机
+      function switchWorkspace(workspaceId) {
+        if (!workspaceId || workspaceId === state.workspaceId) {
+          return
+        }
+        state.workspaceId = workspaceId
+        state.targetsReady = false
+        statusEl.className = 'status'
+        statusEl.textContent = ''
+        loadInfo(workspaceId).then(function (info) {
+          if (!info || info.workspace.id !== state.workspaceId) {
+            return null
+          }
+          if (!info.hasConfig) {
+            setPanelState('missing')
+            return null
+          }
+          return loadHosts()
+        })
       }
 
       function renderHosts(hosts) {
@@ -1039,6 +1078,17 @@ hosts:
           rollbackButton.textContent = '回滚'
         }, 3000)
       })
+
+      // 面板跟随 Orca 当前聚焦的工作区；首次订阅会立即收到当前上下文
+      if (typeof orca !== 'undefined' && typeof orca.on === 'function') {
+        orca.on('workspace.changed', function (payload) {
+          var context = payload && payload.context
+          var workspaceId = context && context.workspaceId
+          if (workspaceId && workspaceId !== state.workspaceId) {
+            switchWorkspace(workspaceId)
+          }
+        })
+      }
 
       loadInfo()
         .then(function (info) {
