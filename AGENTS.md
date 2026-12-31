@@ -24,6 +24,10 @@ orca-plugin/                   Orca 插件目录（本地安装选它；仓库�
   orca-plugin.json             清单（trusted-worker + 侧边栏面板 + 状态栏）
   main.mjs                     worker：定位工作区、spawn deploykit、日志回流、通知
   panel.html                   侧边栏面板（原生 HTML，无构建步骤）
+vscode-plugin/                 VS Code 插件壳（无构建步骤，复用 orca-plugin/panel.html）
+  package.json                 清单（侧边栏 WebView、命令、设置）
+  extension.js                 扩展入口与 WebView 消息桥接
+  lib/                         配置/二进制探测、任务服务、面板主题注入
 skills/deploy/SKILL.md         agent skill（说明何时调用、标准流程与安全边界）
 README.md / README.en.md       中文/英文说明与配置参考
 LICENSE                        MIT

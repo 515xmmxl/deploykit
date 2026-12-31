@@ -54,7 +54,11 @@ deploykit/
 ├── orca-plugin/                     # Orca 插件（独立目录：仓库根含 .tools/.git 会超安装体积限制）
 │   ├── orca-plugin.json             # 清单（trusted-worker + 侧边栏面板 + 状态栏）
 │   ├── main.mjs                     # worker：spawn deploykit、日志回流、通知
-│   └── panel.html                   # 侧边栏面板（无构建步骤）
+│   └── panel.html                   # 侧边栏面板（无构建步骤，也被 VS Code 插件复用）
+├── vscode-plugin/                   # VS Code 插件壳（侧边栏 WebView，复用同一 CLI 与面板）
+│   ├── package.json                 # 清单（视图容器、命令、设置）
+│   ├── extension.js                 # 扩展入口、WebView 桥接、状态栏
+│   └── lib/                         # 任务服务、配置/二进制探测、主题与桥接注入
 ├── AGENTS.md                        # 给 AI 的精简说明（指向本文档）
 └── internal/
     ├── config/
@@ -224,11 +228,12 @@ deploykit version
 
 ### 阶段 3（可选）
 
-- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布或 Actions 页面手动触发（版本号留空自动补丁号 +1）；插件同时产出轻量版 zip 与按平台内置 CLI 的 zip——后者解压即用，不依赖 PATH）
+- [x] GitHub Actions + GoReleaser 多平台 Release 配置（`ci.yml` 三平台构建与测试、`release.yml` 打 `v*` 标签自动发布或 Actions 页面手动触发（版本号留空自动补丁号 +1）；Orca 插件与 VS Code 插件都产出轻量版和按平台内置 CLI 的包——后者解压或安装即用，不依赖 PATH）
 - [x] deploykit 可执行文件按「插件设置 > 插件内 `bin/` > 工作区 > PATH > 常见安装目录」解析，面板显示实际来源；找不到时提前告警
 - [x] `go.mod` module 改为 `github.com/515xmmxl/deploykit` 并同步内部 import
 - [ ] 推 GitHub 仓库并打 `v0.1.0` 标签完成首次发布
-- [ ] VS Code / IDEA 插件壳（复用同一 CLI）
+- [x] VS Code 插件壳（`vscode-plugin/`，侧边栏 WebView 复用 `orca-plugin/panel.html`，本机 SecretStorage 保存密码）
+- [ ] IDEA 插件壳（复用同一 CLI）
 - [ ] Orca automation 定时部署 / CI 集成
 
 ## 10. 调研参考

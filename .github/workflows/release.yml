@@ -168,11 +168,35 @@ jobs:
           done
           sha256sum deploykit-orca-plugin_*.zip >> dist/checksums.txt
 
+      # VS Code 插件同样产出轻量 VSIX 与按平台内置 CLI 的 VSIX（安装后无需配置 PATH）
+      - name: 打包 VS Code 插件（轻量版与内置各平台 CLI）
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          node -e "const fs=require('node:fs');const file='vscode-plugin/package.json';const pkg=JSON.parse(fs.readFileSync(file,'utf8'));pkg.version=process.argv[1];fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n')" "${version}"
+          rm -rf vscode-plugin/bin
+          (cd vscode-plugin && npx --yes @vscode/vsce package --out "../deploykit-vscode_${version}.vsix")
+          for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            bin="deploykit"
+            [ "$goos" = "windows" ] && bin="deploykit.exe"
+            mkdir -p vscode-plugin/bin
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "vscode-plugin/bin/${bin}" .
+            (cd vscode-plugin && npx --yes @vscode/vsce package --out "../deploykit-vscode_${version}_${goos}_${goarch}.vsix")
+            rm -rf vscode-plugin/bin
+          done
+          sha256sum deploykit-vscode_*.vsix >> dist/checksums.txt
+
       - name: 上传插件包到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "${TAG}" deploykit-orca-plugin_*.zip dist/checksums.txt --clobber
+        run: gh release upload "${TAG}" deploykit-orca-plugin_*.zip deploykit-vscode_*.vsix dist/checksums.txt --clobber
 
   gitee-sync:
     name: 同步 Release 到 Gitee

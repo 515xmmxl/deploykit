@@ -1,0 +1,69 @@
+{
+  "name": "deploykit-vscode",
+  "displayName": "DeployKit",
+  "description": "在 VS Code 侧边栏把当前项目通过 deploykit 部署到远程主机：查看计划、执行部署、查状态、回滚。",
+  "version": "0.1.0",
+  "publisher": "deploykit",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/515xmmxl/deploykit"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./extension.js",
+  "scripts": {
+    "vscode:prepublish": "node -e \"require('fs').copyFileSync('../orca-plugin/panel.html','panel.html')\""
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "deploykit",
+          "title": "DeployKit",
+          "icon": "media/deploykit.svg"
+        }
+      ]
+    },
+    "views": {
+      "deploykit": [
+        {
+          "type": "webview",
+          "id": "deploykit.panel",
+          "name": "部署"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "deploykit.deploy",
+        "title": "DeployKit: 部署当前项目"
+      },
+      {
+        "command": "deploykit.status",
+        "title": "DeployKit: 查看部署状态"
+      }
+    ],
+    "configuration": {
+      "title": "DeployKit",
+      "properties": {
+        "deploykit.binaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "deploykit 可执行文件完整路径；留空则依次查找插件内置 bin/、工作区、常见安装目录和 PATH"
+        },
+        "deploykit.configPath": {
+          "type": "string",
+          "default": "",
+          "description": "默认部署配置（相对工作区根的 deploy.yaml 路径）；留空自动识别（根目录优先，多份时取按目录名排序的第一个）"
+        },
+        "deploykit.targets": {
+          "type": "string",
+          "default": "",
+          "description": "默认部署目标（标签、主机名或 IP），每行一个；会预填到面板目标输入框"
+        }
+      }
+    }
+  }
+}

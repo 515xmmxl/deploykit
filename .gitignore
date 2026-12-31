@@ -9,3 +9,7 @@
 
 # 本地部署配置（含主机信息，不入库）；只忽略仓库根目录，避免误伤 internal/config/templates/deploy.yaml
 /deploy.yaml
+
+# VS Code 插件打包时从 orca-plugin 复制的面板文件与本地打包产物
+/vscode-plugin/panel.html
+/vscode-plugin/*.vsix

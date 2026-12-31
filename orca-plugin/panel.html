@@ -520,13 +520,59 @@ hosts:
     <script>
       'use strict'
       // 面板与 worker 的协议：plugin.request 发命令，orca.plugin.on 收日志与完成事件
-      var state = { workspaceId: null, runId: 0, running: false, targetsReady: false, infoSeq: 0, hostsSeq: 0 }
+      var LOG_LIMIT = 200000
+      // 每个「工作区 + 配置」独立保存任务视图，切换项目/子工程时互不串台
+      var state = {
+        workspaceId: null,
+        targetsReady: false,
+        infoSeq: 0,
+        hostsSeq: 0,
+        restoreSeq: 0,
+        tasks: {}
+      }
       var logEl = document.getElementById('log')
       var statusEl = document.getElementById('status-line')
       var buttons = ['plan', 'status', 'deploy', 'rollback'].map(function (id) {
         return document.getElementById(id)
       })
       var cancelButton = document.getElementById('cancel')
+
+      function taskKey(workspaceId, configPath) {
+        return String(workspaceId || '') + '|' + String(configPath || '')
+      }
+
+      function currentKey() {
+        return taskKey(state.workspaceId, document.getElementById('config').value)
+      }
+
+      // 新事件带工作区和配置路径，旧版 worker 缺少字段时退回当前任务键
+      function messageKey(message) {
+        if (
+          message &&
+          typeof message.workspaceId === 'string' &&
+          typeof message.configPath === 'string'
+        ) {
+          return taskKey(message.workspaceId, message.configPath)
+        }
+        return currentKey()
+      }
+
+      function ensureTask(key) {
+        if (!state.tasks[key]) {
+          state.tasks[key] = {
+            runId: 0,
+            running: false,
+            logs: '',
+            statusClass: 'status',
+            statusText: ''
+          }
+        }
+        return state.tasks[key]
+      }
+
+      function currentTask() {
+        return ensureTask(currentKey())
+      }
 
       function append(text) {
         var atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 8
@@ -550,14 +596,67 @@ hosts:
         logEl.scrollTop = logEl.scrollHeight
       }
 
-      function setRunning(running) {
-        state.running = running
-        buttons.forEach(function (button) {
-          button.disabled = running
+      function pushTaskLine(task, line) {
+        task.logs = task.logs === '' ? line : task.logs + '\n' + line
+        if (task.logs.length > LOG_LIMIT) {
+          task.logs = task.logs.slice(task.logs.length - LOG_LIMIT)
+          return true
+        }
+        return false
+      }
+
+      // 事件可能属于其他项目，只累积到对应任务；只有当前任务才同步到日志区
+      function appendToTask(key, lines) {
+        if (!Array.isArray(lines) || lines.length === 0) {
+          return
+        }
+        var task = ensureTask(key)
+        var trimmed = false
+        lines.forEach(function (line) {
+          trimmed = pushTaskLine(task, String(line)) || trimmed
         })
-        cancelButton.disabled = !running
-        statusEl.className = 'status'
-        statusEl.textContent = running ? '任务执行中…' : ''
+        if (key !== currentKey()) {
+          return
+        }
+        if (trimmed) {
+          setLog(task.logs)
+          return
+        }
+        appendLines(lines)
+      }
+
+      function renderControls(task) {
+        buttons.forEach(function (button) {
+          button.disabled = task.running
+        })
+        cancelButton.disabled = !task.running
+        if (task.running) {
+          statusEl.className = 'status'
+          statusEl.textContent = '任务执行中…'
+          return
+        }
+        statusEl.className = task.statusClass || 'status'
+        statusEl.textContent = task.statusText || ''
+      }
+
+      function applyTaskView() {
+        // 切换任务时取消未确认的回滚提示，避免在新项目上直接触发回滚
+        if (rollbackArmed !== null) {
+          clearTimeout(rollbackArmed)
+          rollbackArmed = null
+          rollbackButton.textContent = '回滚'
+        }
+        var task = currentTask()
+        setLog(task.logs)
+        renderControls(task)
+      }
+
+      function setTaskRunning(key, running) {
+        var task = ensureTask(key)
+        task.running = running
+        if (key === currentKey()) {
+          renderControls(task)
+        }
       }
 
       function errorText(error) {
@@ -697,7 +796,9 @@ hosts:
               return false
             })
           }
-          return loadHosts()
+          return loadHosts().then(function () {
+            return restore()
+          })
         })
       }
 
@@ -758,6 +859,7 @@ hosts:
             }
             setPanelState('ready')
             renderHosts(Array.isArray(result.hosts) ? result.hosts : [])
+            applyTaskView()
           })
           .catch(function (error) {
             if (seq !== state.hostsSeq || workspaceId !== state.workspaceId) {
@@ -774,6 +876,8 @@ hosts:
         }
         state.workspaceId = workspaceId
         state.targetsReady = false
+        // 先清掉上一个项目的日志与状态，等新配置加载后按新任务键恢复
+        setLog('')
         statusEl.className = 'status'
         statusEl.textContent = ''
         loadInfo(workspaceId).then(function (info) {
@@ -784,7 +888,9 @@ hosts:
             setPanelState('missing')
             return null
           }
-          return loadHosts()
+          return loadHosts().then(function () {
+            return restore()
+          })
         })
       }
 
@@ -869,38 +975,85 @@ hosts:
           })
       }
 
-      // 重新打开面板时恢复 worker 里最近一次任务的日志
+      // 重新打开面板、切项目或切配置后，按任务键恢复 worker 里对应的日志与状态
       function restore() {
+        var key = currentKey()
+        var workspaceId = state.workspaceId
+        var configPath = document.getElementById('config').value
+        if (!workspaceId || !configPath) {
+          applyTaskView()
+          return Promise.resolve()
+        }
+        var seq = ++state.restoreSeq
         return orca.plugin
-          .request('deploykit.state', {})
+          .request('deploykit.state', {
+            workspaceId: workspaceId,
+            configPath: configPath
+          })
           .then(function (snapshot) {
-            if (!snapshot || snapshot.runId === 0) {
+            if (seq !== state.restoreSeq) {
               return
             }
-            state.runId = snapshot.runId
-            setLog(snapshot.logs)
-            if (snapshot.running) {
-              setRunning(true)
+            var task = ensureTask(key)
+            if (!snapshot || snapshot.runId === 0) {
+              if (key === currentKey()) {
+                applyTaskView()
+              }
+              return
+            }
+            // 面板已收到更新的任务事件时，不让过期快照覆盖
+            if (snapshot.runId < task.runId) {
+              if (key === currentKey()) {
+                applyTaskView()
+              }
+              return
+            }
+            task.runId = snapshot.runId
+            task.logs = snapshot.logs || ''
+            task.running = snapshot.running === true
+            if (task.running) {
+              task.statusClass = 'status'
+              task.statusText = ''
             } else if (snapshot.ok === false) {
-              statusEl.className = 'status error'
-              statusEl.textContent = '上次任务失败（退出码 ' + snapshot.exitCode + '）'
+              task.statusClass = 'status error'
+              task.statusText = '上次任务失败（退出码 ' + snapshot.exitCode + '）'
+            } else if (snapshot.ok === true) {
+              task.statusClass = 'status success'
+              task.statusText = '上次任务成功'
+            }
+            if (key === currentKey()) {
+              applyTaskView()
             }
           })
           .catch(function () {
-            // 状态恢复失败不影响使用
+            if (seq === state.restoreSeq && key === currentKey()) {
+              applyTaskView()
+            }
           })
       }
 
       function run(command) {
-        if (state.running) {
+        var workspaceId = state.workspaceId
+        var configPath = document.getElementById('config').value
+        var key = taskKey(workspaceId, configPath)
+        var task = ensureTask(key)
+        if (task.running) {
           return
         }
-        setRunning(true)
+        // 取消尚未返回的旧状态恢复，避免它覆盖本次新任务
+        state.restoreSeq += 1
+        task.logs = ''
+        task.statusClass = 'status'
+        task.statusText = ''
+        setTaskRunning(key, true)
+        if (key === currentKey()) {
+          setLog('')
+        }
         orca.plugin
           .request('deploykit.run', {
-            workspaceId: state.workspaceId,
+            workspaceId: workspaceId,
             command: command,
-            configPath: document.getElementById('config').value,
+            configPath: configPath,
             password: document.getElementById('password').value,
             targets: document.getElementById('targets').value,
             skipBuild: document.getElementById('skip-build').checked,
@@ -908,45 +1061,92 @@ hosts:
             autoRollback: document.getElementById('auto-rollback').checked
           })
           .then(function (started) {
-            state.runId = started.runId
+            task.runId = started.runId
             // 用 worker 里的完整日志覆盖，补齐请求返回前已推送的那几行
-            return orca.plugin.request('deploykit.state', {}).then(function (snapshot) {
+            return orca.plugin.request('deploykit.state', { runId: started.runId }).then(function (snapshot) {
               if (snapshot && snapshot.runId === started.runId) {
-                setLog(snapshot.logs)
+                task.logs = snapshot.logs || ''
+                if (key === currentKey()) {
+                  setLog(task.logs)
+                }
               }
             })
           })
           .catch(function (error) {
-            append('[ERROR] ' + errorText(error))
-            setRunning(false)
+            var message = '[ERROR] ' + errorText(error)
+            appendToTask(key, [message])
+            task.statusClass = 'status error'
+            task.statusText = '启动失败：' + errorText(error)
+            setTaskRunning(key, false)
           })
       }
 
-      orca.plugin.on('deploykit.log', function (message) {
-        if (!message || (state.runId !== 0 && message.runId < state.runId)) {
+      orca.plugin.on('deploykit.started', function (message) {
+        if (!message) {
           return
         }
-        state.runId = message.runId
-        appendLines(message.lines)
+        var key = messageKey(message)
+        var task = ensureTask(key)
+        if (task.runId !== 0 && message.runId < task.runId) {
+          return
+        }
+        if (message.runId) {
+          task.runId = Math.max(task.runId, message.runId)
+        }
+        task.running = true
+        task.statusClass = 'status'
+        task.statusText = ''
+        if (key === currentKey()) {
+          renderControls(task)
+        }
+      })
+
+      orca.plugin.on('deploykit.log', function (message) {
+        if (!message) {
+          return
+        }
+        var key = messageKey(message)
+        var task = ensureTask(key)
+        if (task.runId !== 0 && message.runId < task.runId) {
+          return
+        }
+        if (message.runId) {
+          task.runId = Math.max(task.runId, message.runId)
+        }
+        appendToTask(key, message.lines)
       })
 
       orca.plugin.on('deploykit.done', function (message) {
-        if (!message || message.runId !== state.runId) {
+        if (!message) {
           return
         }
-        setRunning(false)
+        var key = messageKey(message)
+        var task = ensureTask(key)
+        if (task.runId !== 0 && message.runId < task.runId) {
+          return
+        }
+        if (message.runId) {
+          task.runId = Math.max(task.runId, message.runId)
+        }
+        task.running = false
         var result = message.cancelled
           ? '已停止'
           : message.ok
             ? '成功'
             : '失败（退出码 ' + message.exitCode + '）'
-        append('==> ' + message.command + ' ' + result)
-        statusEl.className = 'status ' + (message.cancelled ? '' : message.ok ? 'success' : 'error')
-        statusEl.textContent = '任务' + result
+        appendToTask(key, ['==> ' + message.command + ' ' + result])
+        task.statusClass = 'status ' + (message.cancelled ? '' : message.ok ? 'success' : 'error')
+        task.statusText = '任务' + result
+        if (key === currentKey()) {
+          renderControls(task)
+        }
       })
 
       document.getElementById('config').addEventListener('change', function () {
-        loadHosts()
+        applyTaskView()
+        loadHosts().then(function () {
+          return restore()
+        })
       })
       document.getElementById('refresh').addEventListener('click', function () {
         refresh()
@@ -967,12 +1167,19 @@ hosts:
         logEl.scrollTop = logEl.scrollHeight
       })
       document.getElementById('clear-log').addEventListener('click', function () {
+        var task = currentTask()
+        task.logs = ''
         setLog('')
       })
       document.getElementById('cancel').addEventListener('click', function () {
+        var task = currentTask()
         statusEl.textContent = '正在停止…'
         orca.plugin
-          .request('deploykit.cancel', {})
+          .request('deploykit.cancel', {
+            runId: task.runId || 0,
+            workspaceId: state.workspaceId,
+            configPath: document.getElementById('config').value
+          })
           .then(function (result) {
             if (!result.cancelled) {
               statusEl.textContent = '没有正在运行的任务'
@@ -1069,7 +1276,7 @@ hosts:
           run('rollback')
           return
         }
-        if (state.running) {
+        if (currentTask().running) {
           return
         }
         rollbackButton.textContent = '确认回滚？'
@@ -1093,11 +1300,12 @@ hosts:
       loadInfo()
         .then(function (info) {
           if (info && info.hasConfig) {
-            return loadHosts()
+            return loadHosts().then(function () {
+              return restore()
+            })
           }
           return null
         })
-        .then(restore)
     </script>
   </body>
 </html>

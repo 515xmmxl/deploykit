@@ -25,21 +25,14 @@ const COMMANDS = new Set(['plan', 'up', 'status', 'rollback'])
 // 面板里保存的 SSH 密码在 Orca 加密 secrets 中的键名
 const SECRET_KEY = 'sshPassword'
 
-// 当前运行中的子进程，供「停止」按钮整树终止
-let activeChild = null
-let cancelled = false
+// 同时运行的任务上限：避免多个构建同时抢满本机资源，也控制日志推送量
+const MAX_PARALLEL_TASKS = 3
+// 每个工作区/配置都会保留最近一次任务状态，超过总数时清理最早的已完成任务
+const MAX_RETAINED_TASKS = 16
 
-const state = {
-  runId: 0,
-  running: false,
-  command: '',
-  targets: [],
-  startedAt: 0,
-  finishedAt: 0,
-  ok: null,
-  exitCode: null,
-  logs: []
-}
+// 任务表：按 runId 存运行中与最近完成的任务，状态、日志、取消、互斥都按任务隔离
+const tasks = new Map()
+let nextRunId = 0
 
 /** @type {import('orca/worker').Activate} */
 export default async function activate(orca) {
@@ -62,7 +55,7 @@ export default async function activate(orca) {
       defaultTargets: typeof defaultTargets === 'string' ? defaultTargets : '',
       hasConfig: existsSync(configPath),
       hasPassword: (await loadPassword(orca, null)) !== '',
-      running: state.running
+      running: activeTasks().length > 0
     }
   })
 
@@ -101,15 +94,16 @@ export default async function activate(orca) {
   })
 
   orca.panels.handle('deploykit.run', async (input) => startRun(orca, input))
-  orca.panels.handle('deploykit.state', async () => snapshot())
+  orca.panels.handle('deploykit.state', async (input) => snapshot(input))
 
-  // 中途停止：deploykit 会再拉起构建/ssh 子进程，必须整棵进程树一起结束
-  orca.panels.handle('deploykit.cancel', async () => {
-    if (!state.running || activeChild === null) {
+  // 中途停止：只终止指定任务，避免并行时误杀其他项目的部署
+  orca.panels.handle('deploykit.cancel', async (input) => {
+    const task = resolveCancelTarget(input)
+    if (!task || !task.child) {
       return { cancelled: false }
     }
-    cancelled = true
-    killProcessTree(activeChild)
+    task.cancelled = true
+    killProcessTree(task.child)
     return { cancelled: true }
   })
 
@@ -125,11 +119,8 @@ export default async function activate(orca) {
   await updateStatusBar(orca)
 }
 
-/** 启动一次 deploykit 子进程；同一时间只允许一个任务，避免并发改同一台主机。 */
+/** 启动一次 deploykit 子进程；同配置互斥，跨配置按主机+目录互斥，其余允许并行。 */
 async function startRun(orca, input) {
-  if (state.running) {
-    throw new Error('已有部署任务在运行，请等待结束')
-  }
   const command = normalizeCommand(input?.command)
   const workspace = await resolveWorkspace(orca, input)
   const binary = await resolveBinary(orca, workspace)
@@ -146,30 +137,53 @@ async function startRun(orca, input) {
   // 工作区根不一定就是项目目录，显式传绝对路径，deploykit 按它定位项目根
   args.push('--file', configPath)
 
-  state.runId += 1
-  state.running = true
-  state.command = command
-  state.targets = targets
-  state.startedAt = Date.now()
-  state.finishedAt = 0
-  state.ok = null
-  state.exitCode = null
-  state.logs = []
-  cancelled = false
+  // 先取主机清单与配置里的远端目录，用于并发冲突检测和按主机注入密码
+  const listing = await listHosts(binary, configPath, workspace.path)
+  const lockKeys = buildLockKeys({ configPath, listing, targets })
+  const password = await loadPassword(orca, input?.password)
+  const hostPasswords = await collectHostPasswords(orca, listing, targets)
 
-  const runId = state.runId
-  const batch = createLogBatch(orca, runId)
+  // 所有 await 完成后再同步检查并登记任务，避免两个请求同时通过互斥检查
+  assertNoConflict(lockKeys)
+  const runId = ++nextRunId
+  const task = {
+    runId,
+    workspaceId: workspace.id,
+    configPath,
+    label: taskLabel(workspace.path, configPath),
+    command,
+    targets,
+    lockKeys,
+    child: null,
+    cancelled: false,
+    running: true,
+    startedAt: Date.now(),
+    finishedAt: 0,
+    ok: null,
+    exitCode: null,
+    logs: [],
+    logChars: 0
+  }
+  tasks.set(runId, task)
+  pruneTasks()
+  orca.panels.post('deploykit.started', {
+    runId,
+    workspaceId: task.workspaceId,
+    configPath: task.configPath,
+    command,
+    targets
+  })
+
+  const batch = createLogBatch(orca, task)
   emit(batch, `==> ${binaryLabel(binary)} ${args.join(' ')}`)
   emit(batch, `==> 工作目录 ${workspace.path}`)
-  await updateStatusBar(orca)
 
   // 全局密码 + 按主机密码一起注入；主机专属变量优先，与 deploykit 的读取优先级一致
-  const password = await loadPassword(orca, input?.password)
   const env = { ...process.env }
   if (password !== '') {
     env.DEPLOYKIT_PASSWORD = password
   }
-  Object.assign(env, await collectHostPasswords(orca, binary, configPath, workspace.path, targets))
+  Object.assign(env, hostPasswords)
 
   let child
   try {
@@ -181,10 +195,10 @@ async function startRun(orca, input) {
       detached: process.platform !== 'win32'
     })
   } catch (error) {
-    finish(orca, batch, runId, 1, `${binaryLabel(binary)} 启动失败: ${error.message}`)
+    finish(orca, batch, task, 1, `${binaryLabel(binary)} 启动失败: ${error.message}`)
     throw error
   }
-  activeChild = child
+  task.child = child
 
   child.stdout.setEncoding('utf8')
   child.stderr.setEncoding('utf8')
@@ -193,53 +207,56 @@ async function startRun(orca, input) {
   child.on('error', (error) => {
     // 多见于设置里路径写错或 PATH 里没有 deploykit
     const hint = error.code === 'ENOENT' ? '（未找到可执行文件，请在插件设置里填写 deploykit.exe 的完整路径）' : ''
-    finish(orca, batch, runId, 1, `${binaryLabel(binary)} 启动失败: ${error.message}${hint}`)
+    finish(orca, batch, task, 1, `${binaryLabel(binary)} 启动失败: ${error.message}${hint}`)
   })
   child.on('close', (code) => {
-    if (!state.running || state.runId !== runId) {
+    if (!task.running) {
       return
     }
-    finish(orca, batch, runId, code ?? 1)
+    finish(orca, batch, task, code ?? 1)
   })
 
+  void updateStatusBar(orca)
   return { runId, command, targets, binary: binary.command }
 }
 
 /** 收尾：刷新剩余日志、记录结果、推送完成事件并弹通知。 */
-function finish(orca, batch, runId, code, errorText) {
-  activeChild = null
+function finish(orca, batch, task, code, errorText) {
+  task.child = null
   if (errorText) {
     emit(batch, `[ERROR] ${errorText}`)
   }
   batch.flush()
-  state.running = false
-  state.ok = code === 0
-  state.exitCode = code
-  state.finishedAt = Date.now()
+  task.running = false
+  task.ok = code === 0
+  task.exitCode = code
+  task.finishedAt = Date.now()
+  pruneTasks()
 
   orca.panels.post('deploykit.done', {
-    runId,
-    ok: state.ok,
-    cancelled,
+    runId: task.runId,
+    workspaceId: task.workspaceId,
+    configPath: task.configPath,
+    ok: task.ok,
+    cancelled: task.cancelled,
     exitCode: code,
-    command: state.command,
-    targets: state.targets
+    command: task.command,
+    targets: task.targets
   })
   void updateStatusBar(orca)
   orca.host
     .call('notifications.show', {
-      title: `DeployKit ${state.command} ${state.ok ? '完成' : '失败'}`,
-      body: `${describeTargets(state.targets)} · 退出码 ${code}`
+      title: `DeployKit ${task.label} ${task.command} ${task.ok ? '完成' : '失败'}`,
+      body: `${describeTargets(task.targets)} · 退出码 ${code}`
     })
     .catch(() => undefined)
 }
 
-/** 把子进程输出按行拆开，批量推给面板，同时写入内存日志供重新打开时恢复。 */
-function createLogBatch(orca, runId) {
+/** 把子进程输出按行拆开，批量推给面板，同时写入任务自己的内存日志。 */
+function createLogBatch(orca, task) {
   let pending = []
   let buffered = ''
   let timer = null
-  let totalChars = 0
 
   const flush = () => {
     if (timer !== null) {
@@ -251,7 +268,12 @@ function createLogBatch(orca, runId) {
     }
     const lines = pending
     pending = []
-    orca.panels.post('deploykit.log', { runId, lines })
+    orca.panels.post('deploykit.log', {
+      runId: task.runId,
+      workspaceId: task.workspaceId,
+      configPath: task.configPath,
+      lines
+    })
   }
 
   const schedule = () => {
@@ -266,11 +288,11 @@ function createLogBatch(orca, runId) {
 
   const pushLine = (line) => {
     const text = line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line
-    state.logs.push(text)
-    totalChars += text.length + 1
+    task.logs.push(text)
+    task.logChars += text.length + 1
     // 超长时从头部丢弃，保持日志尾部最新
-    while ((totalChars > LOG_LIMIT || state.logs.length > 5000) && state.logs.length > 1) {
-      totalChars -= state.logs.shift().length + 1
+    while ((task.logChars > LOG_LIMIT || task.logs.length > 5000) && task.logs.length > 1) {
+      task.logChars -= task.logs.shift().length + 1
     }
     pending.push(text)
     if (pending.length >= MAX_BATCH_LINES) {
@@ -300,19 +322,80 @@ function createLogBatch(orca, runId) {
   }
 }
 
-/** 面板重新打开或错过事件时，用它拿回当前状态和已有日志。 */
-function snapshot() {
-  return {
-    runId: state.runId,
-    running: state.running,
-    command: state.command,
-    targets: state.targets,
-    startedAt: state.startedAt,
-    finishedAt: state.finishedAt,
-    ok: state.ok,
-    exitCode: state.exitCode,
-    logs: state.logs.join('\n')
+/** 面板重新打开、切换工作区或配置后，按任务拿回对应状态与日志。 */
+function snapshot(input) {
+  const task = findTask(input)
+  if (!task) {
+    return { runId: 0, running: false, ok: null, exitCode: null, logs: '' }
   }
+  return {
+    runId: task.runId,
+    workspaceId: task.workspaceId,
+    configPath: task.configPath,
+    running: task.running,
+    command: task.command,
+    targets: task.targets,
+    startedAt: task.startedAt,
+    finishedAt: task.finishedAt,
+    ok: task.ok,
+    exitCode: task.exitCode,
+    logs: task.logs.join('\n')
+  }
+}
+
+/** 按 runId 精确查找，否则按工作区+配置取最近一次任务；都未传时取全局最新任务。 */
+function findTask(input) {
+  const requestedId = Number(input?.runId)
+  if (Number.isFinite(requestedId) && requestedId > 0) {
+    return tasks.get(requestedId) ?? null
+  }
+  const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId : ''
+  const configPath = typeof input?.configPath === 'string' ? input.configPath : ''
+  const normalizedConfig = configPath === '' ? '' : normalizeLocalPath(configPath)
+  let latest = null
+  for (const task of tasks.values()) {
+    if (workspaceId !== '' && task.workspaceId !== workspaceId) {
+      continue
+    }
+    if (normalizedConfig !== '' && normalizeLocalPath(task.configPath) !== normalizedConfig) {
+      continue
+    }
+    if (!latest || task.runId > latest.runId) {
+      latest = task
+    }
+  }
+  return latest
+}
+
+function activeTasks() {
+  return Array.from(tasks.values()).filter((task) => task.running)
+}
+
+/** 完成的任务只保留最近一批，避免任务表与日志长期占用内存。 */
+function pruneTasks() {
+  const finished = Array.from(tasks.values())
+    .filter((task) => !task.running)
+    .sort((left, right) => left.runId - right.runId)
+  while (tasks.size > MAX_RETAINED_TASKS && finished.length > 0) {
+    tasks.delete(finished.shift().runId)
+  }
+}
+
+/** 停止目标：优先按 runId，其次按工作区+配置匹配运行中任务；缺少定位信息时才单任务兜底。 */
+function resolveCancelTarget(input) {
+  const requestedId = Number(input?.runId)
+  if (Number.isFinite(requestedId) && requestedId > 0) {
+    const task = tasks.get(requestedId)
+    return task && task.running ? task : null
+  }
+  const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId : ''
+  const configPath = typeof input?.configPath === 'string' ? input.configPath : ''
+  if (workspaceId !== '' || configPath !== '') {
+    const task = findTask(input)
+    return task && task.running ? task : null
+  }
+  const running = activeTasks()
+  return running.length === 1 ? running[0] : null
 }
 
 /** workspace.list 才带本机路径；远端工作区（ssh/runtime）的路径在本机不可用。 */
@@ -419,26 +502,30 @@ async function hostPassword(orca, hostName) {
   }
 }
 
-/** 读取 deploykit targets --json；返回主机列表与错误信息，旧版 CLI 没有该命令时按空列表处理。 */
+/** 读取 deploykit targets --json；返回主机列表、远端目录与错误信息，旧版 CLI 缺少字段时降级处理。 */
 async function listHosts(binary, configPath, cwd) {
   try {
     const output = await runCapture(binary.command, ['targets', '--json', '--file', configPath], cwd)
     const parsed = JSON.parse(output)
-    return { hosts: Array.isArray(parsed.hosts) ? parsed.hosts : [], error: '' }
+    return {
+      hosts: Array.isArray(parsed.hosts) ? parsed.hosts : [],
+      remoteDir: typeof parsed.remoteDir === 'string' ? parsed.remoteDir : '',
+      unsupported: false,
+      error: ''
+    }
   } catch (error) {
     const message = error && error.message ? error.message : String(error)
     // 旧版 CLI 没有 targets 命令时保持可用，避免面板整体不可用
     if (message.includes('未知命令: targets')) {
-      return { hosts: [], error: '' }
+      return { hosts: [], remoteDir: '', unsupported: true, error: '' }
     }
-    return { hosts: [], error: message || '读取配置失败' }
+    return { hosts: [], remoteDir: '', unsupported: false, error: message || '读取配置失败' }
   }
 }
 
 /** 收集与本次目标匹配、且已保存密码的主机，转成 DEPLOYKIT_PASSWORD_<主机名大写>。 */
-async function collectHostPasswords(orca, binary, configPath, cwd, targets) {
+async function collectHostPasswords(orca, listing, targets) {
   const env = {}
-  const listing = await listHosts(binary, configPath, cwd)
   for (const host of matchTargets(listing.hosts, targets)) {
     const password = await hostPassword(orca, host.name)
     if (password !== '') {
@@ -446,6 +533,95 @@ async function collectHostPasswords(orca, binary, configPath, cwd, targets) {
     }
   }
   return env
+}
+
+/** 本机路径归一化：统一分隔符，Windows 下忽略大小写，避免同一配置因写法不同绕过互斥。 */
+function normalizeLocalPath(value) {
+  const normalized = String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+/** 远端目录归一化：去掉首尾空白、压缩重复斜杠并去掉末尾斜杠，与 deploykit 拼接目录的方式一致。 */
+export function normalizeRemoteDir(value) {
+  const raw = String(value ?? '').trim().replace(/\/+/g, '/')
+  if (raw === '') {
+    return ''
+  }
+  return raw.length > 1 ? raw.replace(/\/+$/, '') : raw
+}
+
+/** 主机身份优先用 ip:port，避免不同 SSH 别名指向同一台机器时无法识别冲突。 */
+function hostIdentity(host) {
+  const address = String(host?.ip || host?.name || '').toLowerCase()
+  return `${address}:${host?.port || 22}`
+}
+
+/** 生成互斥锁键：同一配置一把锁；跨配置按选中的每台主机+部署目录加锁。 */
+export function buildLockKeys(input) {
+  const configPath = String(input?.configPath ?? '')
+  const keys = [`config:${normalizeLocalPath(configPath)}`]
+  const listing = input?.listing
+  if (!listing || listing.unsupported) {
+    // 旧版 CLI 无法解析目标主机，只能退回全局互斥，避免跨项目并发改同一台主机
+    keys.push('global:*')
+    return keys
+  }
+  const hosts = matchTargets(listing.hosts, input?.targets)
+  if (hosts.length === 0) {
+    return keys
+  }
+  const dir = normalizeRemoteDir(listing.remoteDir)
+  for (const host of hosts) {
+    const identity = hostIdentity(host)
+    if (dir === '') {
+      // 旧版 CLI 没有 remoteDir 时退回主机级互斥，比目录级更保守但安全
+      keys.push(`host:${identity}`)
+    } else {
+      keys.push(`hostdir:${identity}|${dir}`)
+    }
+  }
+  return keys
+}
+
+/** 启动前确认没有同配置任务、同主机目录任务，且未超过全局并发上限。 */
+function assertNoConflict(lockKeys) {
+  const running = activeTasks()
+  if (running.length >= MAX_PARALLEL_TASKS) {
+    throw new Error(`同时运行的任务已达上限（${MAX_PARALLEL_TASKS} 个），请等待其中一个结束`)
+  }
+  for (const task of running) {
+    for (const key of lockKeys) {
+      if (task.lockKeys.includes(key)) {
+        throw new Error(conflictMessage(task, key))
+      }
+    }
+  }
+}
+
+function conflictMessage(task, key) {
+  if (key.startsWith('config:')) {
+    return `该部署配置已有任务在运行（${task.label}），请等待结束后再操作`
+  }
+  if (key.startsWith('global:')) {
+    return `当前 deploykit 版本无法解析目标主机，已有任务正在运行（${task.label}），请等待结束`
+  }
+  if (key.startsWith('host:')) {
+    return `目标主机 ${key.slice('host:'.length)} 正被 ${task.label} 占用，请等待该任务结束`
+  }
+  const detail = key.slice('hostdir:'.length)
+  const separator = detail.indexOf('|')
+  const host = separator >= 0 ? detail.slice(0, separator) : detail
+  const dir = separator >= 0 ? detail.slice(separator + 1) : ''
+  return `目标主机 ${host} 的部署目录 ${dir} 正被 ${task.label} 占用，请等待该任务结束`
+}
+
+/** 面板/通知里展示的任务名：根配置用工作区目录名，子目录配置用模块目录名。 */
+function taskLabel(workspacePath, configPath) {
+  const configDir = dirname(configPath)
+  if (normalizeLocalPath(configDir) === normalizeLocalPath(workspacePath)) {
+    return basename(workspacePath)
+  }
+  return basename(configDir) || basename(workspacePath)
 }
 
 /** 与 deploykit 的 SelectHosts 一致：目标为空表示全部，否则匹配 name/ip/tags。 */
@@ -616,12 +792,15 @@ export function parseTargets(value) {
 
 /** 状态栏常驻显示，让 worker 在插件启用期间保持运行，部署不会因空闲被停掉。 */
 async function updateStatusBar(orca) {
-  const text = state.running ? `${state.command || 'deploy'}…` : 'DeployKit'
+  const running = activeTasks()
+  const text = running.length > 0 ? `DeployKit ${running.length} 个任务运行中` : 'DeployKit'
   try {
     await orca.host.call('statusBar.update', {
       id: 'state',
       text,
-      tooltip: state.running ? 'DeployKit 正在执行任务' : 'DeployKit：点击查看部署状态'
+      tooltip: running.length > 0
+        ? running.map((task) => `${task.label} ${task.command}`).join('、')
+        : 'DeployKit：点击查看部署状态'
     })
   } catch {
     // 旧版 Orca 没有 statusBar.update 时忽略，不影响部署

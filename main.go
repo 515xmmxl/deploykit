@@ -202,8 +202,9 @@ func runTargets(args []string) error {
 	}
 	if *asJSON {
 		payload := struct {
-			Hosts []hostJSON `json:"hosts"`
-		}{Hosts: make([]hostJSON, 0, len(cfg.Hosts))}
+			RemoteDir string     `json:"remoteDir"`
+			Hosts     []hostJSON `json:"hosts"`
+		}{RemoteDir: cfg.Remote.Dir, Hosts: make([]hostJSON, 0, len(cfg.Hosts))}
 		for _, h := range cfg.Hosts {
 			payload.Hosts = append(payload.Hosts, hostJSON{Name: h.Name, IP: h.IP, User: h.User, Port: h.Port, Tags: h.Tags})
 		}
